@@ -319,7 +319,10 @@ class ReceiverPolicy:
         for name, fingerprint, handler in self.descriptors:
             if name in names or name not in {f"runtime.{op}.v1" for op in ALL_OPCODES}:
                 raise ValueError("Duplicate or unsupported receiver descriptor")
-            names.add(name); digest(fingerprint); identifier(handler)
+            if (not isinstance(handler,str) or re.fullmatch(r"[!-~]{1,256}",handler) is None
+                    or handler.startswith("dev/")):
+                raise ValueError("Invalid native receiver handler")
+            names.add(name); digest(fingerprint)
         for subject, key in self.revoked_subject_keys:
             identifier(subject); identifier(key)
 
