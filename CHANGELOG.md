@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Admit the exact Procedure operation catalog through the configured native verifier — keep signed namespace, resource, owner activation and command/query bindings on the separate Procedure routes.
 
 - Store Procedure originals, renditions, JSON-LD and execution manifests as immutable physical files — keep committed files through writer crashes, recover exact backup bytes explicitly, and preserve publication receipts during the migration from inline storage.
 

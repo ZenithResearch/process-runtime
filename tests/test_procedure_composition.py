@@ -61,11 +61,8 @@ class _StartupFixture(unittest.TestCase):
         })
 
     def configure_candidate_catalog(self):
-        # The production authority package does not include these mappings yet.
-        # Only this isolated test supplies the candidate catalog.
-        opcodes = patch.dict(authority.ALL_OPCODES, PROCEDURE_OPCODES)
-        opcodes.start()
-        self.addCleanup(opcodes.stop)
+        # Provision only disposable descriptor pins. The exact operation map is
+        # the real receiver map, and the test supplies no production permission.
         self.policy["descriptors"] = [
             {"operation": f"runtime.{operation}.v1", "fingerprint": "a" * 64, "handler_id": "fixture-procedure"}
             for operation in PROCEDURE_OPCODES
@@ -82,7 +79,7 @@ class _StartupFixture(unittest.TestCase):
 
 
 class ProcedureStartup(_StartupFixture):
-    def test_actual_current_receiver_catalog_rejects_before_opening_storage(self):
+    def test_unprovisioned_receiver_catalog_rejects_before_opening_storage(self):
         verifier = load_receiver_configuration(self.receiver_config)
         with self.assertRaisesRegex(ProcedureConfigurationError, "native operations and descriptors"):
             load_procedure_composition(self.procedure_config, verifier)
@@ -108,6 +105,44 @@ class ProcedureStartup(_StartupFixture):
         with self.assertRaisesRegex(ProcedureConfigurationError, "native operations and descriptors"):
             load_procedure_composition(self.procedure_config, verifier)
         self.assertEqual(self.policy["permissions"], [])
+
+    def test_procedure_receiver_accepts_exact_resources_and_denies_wide_grants(self):
+        rule = {"subject_id":"worker", "operation":"runtime.procedure.source.get.v1",
+                "resource":"procedures/owned/sources/review", "effect":"allow", "not_before_ms":1000, "not_after_ms":2000}
+        authority.PermissionRule(**rule)
+        for change in ({"resource_match":"prefix","resource":"procedures/owned/"}, {"resource":"procedures/owned/catalog"},
+                       {"resource":"procedures/Foreign/sources/review"}, {"resource":"procedures/owned/sources/review/extra"}):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                authority.PermissionRule(**{**rule, **change})
+
+    def test_receiving_native_procedure_projection_uses_real_catalog_and_separate_wire(self):
+        owner = fixture.ProcedureTests()
+        owner.setUp()
+        self.addCleanup(owner.tearDown)
+        request = owner.request("procedure.source.catalog", {"limit":2,"cursor":None})
+        selected = Snapshot.of(request)
+        name, resource = authority.operation_name(selected), authority.resource_for(selected)
+        self.assertEqual((name,resource),("runtime.procedure.source.catalog.v1","procedures/owned/catalog"))
+        now = fixture.NOW * 2
+        policy = authority.ReceiverPolicy(authority.DEFAULT_AUDIENCE, (), ((name,"a"*64,"owner-procedure"),), (
+            authority.PermissionRule("operator",name,resource,"allow",now-1000,now+1000),))
+        helper = Mock()
+        helper.verify.return_value = {"authenticator_kind":"ed25519_node_and_verifier","context":{
+            "audience":authority.DEFAULT_AUDIENCE,"schema_version":4,"operation":name,"resource":resource,
+            "descriptor_fingerprint":"a"*64,"handler_id":"owner-procedure","replay_scope":"session:opcode:nonce",
+            "subject":{"subject_id":"operator","key_id":"fixture-key"},"issued_at":now//1000-1,"expires_at":now//1000+1,
+            "session_id":[1]*16,"nonce":[1]*12,"opcode":0x78}}
+        verifier = authority.SecSExecutionAuthorityVerifier(helper,lambda:policy)
+        procedure = ProcedureApplication(owner.store, verifier=verifier, clock=lambda:now)
+        evidence = Snapshot.of({"schema":"runtime.secs-envelope.v1","packet_hex":"12","signed_context_hex":"34"}).text.encode()
+        result = procedure.query(request,evidence)
+        self.assertEqual((result["operation"],result["namespace"]),(request["operation"],"owned"))
+        self.assertEqual(helper.verify.call_args.args[0]["request_hex"],selected.text.encode().hex())
+        helper.verify.return_value["context"]["resource"]="procedures/other/catalog"
+        with self.assertRaises(DomainError):
+            procedure.query(request,evidence)
+        with self.assertRaises(DomainError):
+            owner.runtime.query(request, evidence)
 
     def test_normal_cli_keeps_procedure_routes_disabled(self):
         server = Mock()

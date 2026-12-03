@@ -32,7 +32,13 @@ OPCODES = {
     "receipt.get": 0x66, "output.get": 0x67, "effect.get": 0x68, "attempt.get": 0x69,
 }
 OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B, "handoff.inspect": 0x6C, "version.graph": 0x6D, "run.observation": 0x6E}
-ALL_OPCODES = {**OPCODES, **OWNER_OPCODES}
+PROCEDURE_COMMANDS = ("procedure.source.create", "procedure.source.import", "procedure.source.revise",
+                      "procedure.source.reconcile", "procedure.publish")
+PROCEDURE_QUERIES = ("procedure.source.get", "procedure.file.get", "procedure.source.history",
+                     "procedure.source.catalog", "procedure.publication.get")
+PROCEDURE_OPCODES = {operation: 0x70 + index for index, operation in enumerate(PROCEDURE_COMMANDS + PROCEDURE_QUERIES)}
+ALL_OPCODES = {**OPCODES, **OWNER_OPCODES, **PROCEDURE_OPCODES}
+PROCEDURE_STABLE_KEY = r"[a-z][a-z0-9._-]{0,63}"
 MAX_AUTHORITY_BYTES = 4_400_000
 MAX_CONTEXT_MS = 60_000
 MAX_NATIVE_PROOF_BYTES = 16_384
@@ -51,6 +57,13 @@ def _request(snapshot: Snapshot) -> dict:
     from . import owner_contracts
     if type(body) is dict and body.get("schema") in owner_contracts.SCHEMAS:
         owner_contracts.validate(body)
+    elif type(body) is dict and body.get("schema") in ("procedure.command.v1", "procedure.query.v1"):
+        from process_runtime_client.client import RuntimeClientError
+        from process_runtime_client.procedure_contract import validate_wire
+        try:
+            validate_wire(body, "command" if body["schema"] == "procedure.command.v1" else "query")
+        except RuntimeClientError as error:
+            raise DomainError("malformed_request", "Procedure request violates the closed wire contract") from error
     elif type(body) is not dict or body.get("schema") not in ("runtime.command.v1", "runtime.query.v1"):
         raise DomainError("malformed_request", "Unsupported request envelope")
     else:
@@ -67,6 +80,9 @@ def operation_name(snapshot: Snapshot) -> str:
 def resource_for(snapshot: Snapshot) -> str:
     body = _request(snapshot)
     op, p = body["operation"], body.get("payload", {})
+    if op in PROCEDURE_OPCODES:
+        from process_runtime_client.procedure_contract import resource_for as procedure_resource
+        return procedure_resource(body)
     if op == "store.describe":
         return "store"
     if op == "version.graph":
@@ -250,6 +266,11 @@ class PermissionRule:
                 or type(self.not_before_ms) is not int or type(self.not_after_ms) is not int
                 or not 0 <= self.not_before_ms < self.not_after_ms):
             raise ValueError("Invalid exact or explicit prefix receiver permission")
+        procedure = self.operation.removeprefix("runtime.").removesuffix(".v1")
+        if procedure in PROCEDURE_OPCODES:
+            target = "catalog" if procedure == "procedure.source.catalog" else f"sources/{PROCEDURE_STABLE_KEY}"
+            if self.resource_match != "exact" or not re.fullmatch(f"procedures/{PROCEDURE_STABLE_KEY}/{target}", self.resource):
+                raise ValueError("Procedure permissions require an exact namespace and resource")
 
 
 @dataclass(frozen=True)
@@ -363,4 +384,11 @@ class SecSExecutionAuthorityVerifier:
             raise DomainError("unauthenticated", "Native verified context is incompatible with this receiver") from exc
         authorize_binding(verified, command, now_ms, expected_audience=policy.audience)
         policy.require_permission(verified.subject_id, verified.key_id, name, verified.resource, now_ms)
+        if body["operation"] in PROCEDURE_OPCODES:
+            try:
+                unchanged = self.load_policy() == policy
+            except Exception:
+                unchanged = False
+            if not unchanged:
+                raise DomainError("forbidden", "Procedure authority policy changed during verification")
         return verified

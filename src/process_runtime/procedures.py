@@ -15,25 +15,14 @@ from process_runtime_client.client import RuntimeClientError
 from process_runtime_client.procedure_contract import resource_for, validate_wire
 
 from .application import Runtime, commit_publication, load, prepare_publication
-from .authority import DEFAULT_AUDIENCE, MAX_AUTHORITY_BYTES, MAX_CONTEXT_MS
+from .authority import (DEFAULT_AUDIENCE, MAX_AUTHORITY_BYTES, MAX_CONTEXT_MS, PROCEDURE_OPCODES,
+                        PROCEDURE_COMMANDS as COMMANDS, PROCEDURE_QUERIES as QUERIES)
 from .contracts import MAX_REQUEST_BYTES
 from .domain import ArtifactRef, DomainError, Snapshot, digest, identifier
 from .ports import RecordKind, RequestResult, VerifiedAuthority
 from .procedure_profile import MANIFEST, REVIEW, artifact, profile, publication_projection, render_source, source_projection, stable_iri
 
 
-COMMANDS = (
-    "procedure.source.create", "procedure.source.import", "procedure.source.revise",
-    "procedure.source.reconcile", "procedure.publish",
-)
-QUERIES = (
-    "procedure.source.get", "procedure.file.get", "procedure.source.history",
-    "procedure.source.catalog", "procedure.publication.get",
-)
-# These replay channels are reserved by Procedure v1. Native production
-# descriptors are provisioned separately; the ordinary Runtime verifier does
-# not admit procedure envelopes by recognizing these numbers.
-PROCEDURE_OPCODES = {operation: 0x70 + index for index, operation in enumerate(COMMANDS + QUERIES)}
 MAX_FILE_BYTES = 1024 * 1024
 
 
