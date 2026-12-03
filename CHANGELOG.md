@@ -4,6 +4,8 @@
 
 ### Added
 
+- Store Procedure originals, renditions, JSON-LD and execution manifests as immutable physical files — keep committed files through writer crashes, recover exact backup bytes explicitly, and preserve publication receipts during the migration from inline storage.
+
 - Add an explicitly enabled Procedure owner and separate validated client — retain original source, immutable JSON-LD revisions and exact executable/manifest bindings through restart, backup and lost acknowledgements.
 
 - Add separately authorized dataset-bound graph and Run observation reads — expose exact pinned topology and canonical step status without proxying input/output values or substituting the active process version.

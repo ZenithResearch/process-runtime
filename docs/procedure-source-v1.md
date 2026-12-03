@@ -42,11 +42,22 @@ require reconciliation again.
 
 An authorized local owner of an already identified SQLite store explicitly
 calls `SQLiteStore.install_procedures(expected_store=...)` with the reviewed
-store ID, dataset epoch and activation ID. It applies migration 3 atomically
-and can retry the exact matching target. Opening Runtime automatically initializes
-neither the addition nor any procedure. Legacy stores retain their existing
-schema and Runtime v1 transport. An older executable that lacks migration 3
-support cannot open an upgraded store for writing.
+store ID, dataset epoch and activation ID. The offline CLI accepts the same
+exact reviewed tuple from a private JSON file:
+
+```sh
+python -m process_runtime.identity_cli --database /private/runtime.db \
+  procedure-install --expected-store /private/expected-store.json
+```
+
+Installation applies the Procedure metadata migration 3 and the physical
+file migration 4 in a single owner transaction. A previously installed
+migration 3 can be upgraded explicitly. It retains the existing source and
+publication references and exact command results. Repeating installation for the
+same admitted target verifies its current directory. Legacy stores retain their
+existing schema and Runtime v1 transport. Runtime versions predating the physical
+file guard reject migration 4. Procedure writes require migration 4 and its
+admitted directory.
 
 An explicit deployment composition supplies a `ProcedureApplication` to
 `make_server(runtime, procedures=application)`. It must supply a qualified
@@ -76,21 +87,47 @@ Publishing requires the exact current source ref, Runtime definition
 precondition, draft revision and digest, compiled pin, and retained Frank
 manifest artifact. An explicitly supplied manifest verifier must validate
 the actual stored bytes against the selected source and compiled pin and
-return the trusted manifest schema pin and supported executable steps. Runtime
-checks that the manifest artifact input is declared and bound to every returned
-step, including every step named by a source instruction. On run admission it
-requires the precise manifest artifact retained by that publication.
+return the trusted manifest schema pin, supported executable steps and exact
+manifest input name. A verifier returning only the schema pin and steps can
+bind the artifact only when those steps share exactly one declared artifact
+input. Runtime checks that every covered step consumes the exact input and
+meets its retained instruction resource requirements. Run admission verifies
+the publication's manifest file and the exact artifact input.
 
 The owner appends the immutable Runtime version, exact Procedure publication,
 activation pointer, event and idempotent result in one transaction. Original,
-rendered and JSON-LD file bytes are content-addressed values in that same private
-SQLite database. No external staging directory can be omitted from a supported
-database backup. Failed writes roll back their staged files with the rest of
-the transaction. A lost response is recovered by replaying the same request ID
-and content under current qualified authority. Historical Runtime v1 versions
-and already-admitted runs retain their pins.
+rendered, instruction, JSON-LD and executable manifest bytes are primary
+content-addressed files in `<database>.procedure-objects-<dataset_epoch>`.
+They are owner read-only, and SQLite indexes exact filenames, SHA-256 and
+byte lengths. The directory is private, tied to the owner store and epoch,
+and checked with physical file descriptors before accessing objects.
 
-The Frank manifest verifier has an explicit seam in this owner implementation.
-Its test fixture exercises the binding but supplies no live Frank manifest
-contract, company reuse approval, or installed authority. An unreconciled
-import, incompatible manifest or unconfigured verifier stays unpublished.
+The owner stages bytes under an exclusive temporary filename and fsyncs the
+file plus its inode-bound staging intent before linking the immutable name.
+It verifies the file and fsyncs the directory before SQLite can commit the
+pointer. Restart and failed transactions reconcile that exact staging intent
+against the committed index. Uncommitted staged data is removed. Committed
+files and files without that staging witness are preserved. A lost response
+recovers by replaying the same request ID and content under current qualified
+authority.
+
+The SQLite backup retains an immutable recovery copy of the bytes. Normal
+migration 4 reads require the physical file, and a hash mismatch fails closed.
+After a reviewed owner restore or move, a local operator can materialize
+missing exact files from the verified backup copy:
+
+```sh
+python -m process_runtime.identity_cli --database /private/runtime.db \
+  procedure-files-restore --expected-store /private/current-store.json
+```
+
+Recovery verifies the current store, epoch, activation, index and backup bytes
+and preserves any existing file that conflicts, requiring operator
+reconciliation. A new restored epoch uses a separate physical directory and
+leaves the previous epoch's objects intact. The current operation has no
+general garbage collector for historical or unclaimed files.
+
+The owner takes an explicit verifier for the Frank manifest. The tests use a
+disposable verifier and exercise the binding independently of live publication
+or company reuse approval. An unreconciled import, incompatible manifest or
+unconfigured verifier stays unpublished.

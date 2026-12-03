@@ -94,8 +94,10 @@ class ProcedureApplication:
 
     def capabilities(self):
         with self.store.transaction() as tx:
-            if tx.procedure_repository() is None:
-                _reject("not_ready", "The identified owner has no Procedure storage")
+            repository = tx.procedure_repository()
+            if repository is None or not repository.physical:
+                _reject("not_ready", "The identified owner has no Procedure physical file storage")
+            repository.files.directory.check_directory()
         return {"schema": "procedure.capabilities.v1", "transport": "procedure.transport.v1",
                 "profile_sha256": self._profile_sha256, "commands": list(COMMANDS), "queries": list(QUERIES)}
 
@@ -113,6 +115,10 @@ class ProcedureApplication:
         repository = tx.procedure_repository()
         if repository is None:
             _reject("not_ready", "The identified owner has no Procedure storage")
+        if repository.physical:
+            repository.files.directory.check_directory()
+        elif body["schema"] == "procedure.command.v1":
+            _reject("not_ready", "Procedure writes require immutable physical object storage")
         return authority, repository
 
     def _bind_authority(self, body, snapshot, authority):
@@ -295,6 +301,8 @@ class ProcedureApplication:
             _reject("not_ready", "Imported Procedure source requires explicit reconciliation")
         if self.manifest_verifier is None:
             _reject("not_ready", "No qualified Frank manifest verifier is configured")
+        for reference in self._source_file_refs(source):
+            self._read_file(repository, reference)
         now = self.clock()
         pin = p["pin"]
         active, prepared = prepare_publication(tx, process_id=pin["process_id"], expected_version=p["expected_process_version"],
@@ -308,16 +316,21 @@ class ProcedureApplication:
         binding_input = Snapshot.of({"source": source, "source_ref": source_ref,
                                      "compiled": prepared["compiled"], "pin": pin}).value
         verified = self.manifest_verifier(raw=raw, **binding_input)
-        if not isinstance(verified, dict) or set(verified) != {"schema_ref", "step_ids"}:
+        if not isinstance(verified, dict) or set(verified) not in (
+                {"schema_ref", "step_ids"}, {"schema_ref", "step_ids", "manifest_input"}):
             _reject("not_ready", "Frank manifest verification did not establish an exact compiled scope")
         steps = {step["step_id"]: step for step in prepared["compiled"]["steps"]}
         covered = verified["step_ids"]
         declared = {step_id for instruction in source["instruction_refs"] for step_id in instruction["step_ids"]}
         if (type(covered) is not tuple or not covered or any(type(step) is not str for step in covered)
-                or len(set(covered)) != len(covered) or not declared <= set(covered) <= steps.keys()
-                or any(not any(value.get("source") == "run_input" and value.get("name") == input_key
-                               for value in steps[step]["bindings"].values()) for step in covered)):
-            _reject("incompatible_version", "Manifest input is missing from an approved executable step")
+                or len(set(covered)) != len(covered) or not declared <= set(covered) <= steps.keys()):
+            _reject("incompatible_version", "Frank manifest lacks the exact executable step coverage")
+        shared = {key for key, spec in prepared["compiled"]["inputs"].items() if spec["kind"] == "artifact"}
+        for step in covered:
+            shared.intersection_update(value["name"] for value in steps[step]["bindings"].values() if value["source"] == "run_input")
+        if (input_key not in shared or verified.get("manifest_input", input_key) != input_key
+                or "manifest_input" not in verified and shared != {input_key}):
+            _reject("incompatible_version", "The exact manifest input does not bind all approved executable steps")
         for instruction in source["instruction_refs"]:
             required = set(instruction["resource_requirements"])
             if any(not required <= set(steps[step]["resources"]) for step in instruction["step_ids"]):
@@ -328,7 +341,7 @@ class ProcedureApplication:
                    "published_by": authority.subject_id, "published_at_ms": now}
         binding_ref, projection = publication_projection(store, binding)
         version = commit_publication(tx, active, prepared)
-        repository.bind_publication(binding, repository.files.put(projection))
+        repository.bind_publication(binding, repository.files.put(projection), raw)
         Runtime._event(tx, "process.published", {**body, "resource": "processes/" + pin["process_id"]},
                        version, now, prepared, authority.mode)
         return {"binding": binding, "binding_ref": binding_ref, "jsonld": json.loads(projection)}
@@ -353,15 +366,10 @@ class ProcedureApplication:
         if operation == "procedure.source.get":
             return {"source": source, "source_ref": reference, "jsonld": json.loads(raw)}
         if operation == "procedure.file.get":
-            allowed = [reference, source["rendered_document_ref"]]
-            allowed.extend(entry["artifact"] for entry in source["imported_document_refs"] + source["instruction_refs"])
-            allowed.append(source["provenance"]["reconciliation"]["evidence_ref"])
             requested = p["artifact"]
-            if requested not in allowed:
+            if requested != reference and requested not in self._source_file_refs(source):
                 _reject("not_found", "Procedure file is absent in this source revision")
-            value = repository.files.get(requested["sha256"])
-            if len(value) != requested["byteLength"]:
-                _reject("storage_unavailable", "Retained Procedure file length does not match its reference")
+            value = self._read_file(repository, requested)
             return {"artifact": requested, "content_base64": base64.b64encode(value).decode("ascii")}
         retained = repository.publication(p["pin"]["process_version"])
         if retained is None:
@@ -375,11 +383,29 @@ class ProcedureApplication:
                 or version["source_revision"] != binding["draft_revision"]
                 or Snapshot.of(version["source_draft"]).digest != binding["draft_sha256"]):
             _reject("storage_unavailable", "Stored publication lost its executable or draft binding")
-        self._manifest_bytes(tx, binding["manifest"])
+        raw = self._manifest_bytes(tx, binding["manifest"])
+        if repository.physical and repository.read_manifest(binding) != raw:
+            _reject("storage_unavailable", "Physical Procedure manifest differs from its retained Runtime artifact")
         binding_ref, projection = publication_projection(store, binding)
         if binding_ref["sha256"] != file_hash or repository.files.get(file_hash) != projection:
             _reject("storage_unavailable", "Stored publication differs from its exact owner binding")
         return {"binding": binding, "binding_ref": binding_ref, "jsonld": json.loads(projection)}
+
+    @staticmethod
+    def _source_file_refs(source):
+        refs = [source["rendered_document_ref"]]
+        refs.extend(entry["artifact"] for entry in source["imported_document_refs"] + source["instruction_refs"])
+        evidence = source["provenance"]["reconciliation"]["evidence_ref"]
+        if evidence is not None:
+            refs.append(evidence)
+        return refs
+
+    @staticmethod
+    def _read_file(repository, reference):
+        value = repository.files.get(reference["sha256"])
+        if len(value) != reference["byteLength"]:
+            _reject("storage_unavailable", "Retained Procedure file length does not match its reference")
+        return value
 
     def _page(self, repository, body, authority):
         p, store, namespace = body["payload"], body["expected_store"], body["namespace"]

@@ -305,6 +305,7 @@ class Runtime:
             binding, _ = publication
             if binding["pin"] != pin or values.value.get(binding["manifest_input"]) != binding["manifest"]:
                 raise DomainError("incompatible_version", "Run input differs from the exact published procedure manifest")
+            repository.read_manifest(binding)
         record = insert(tx, K.PROCESS_RUN, run_id, {"run_id": run_id, "pin": pin, "inputs": values.value,
                          "state": "pending", "source_ref": source_ref, "created_at_ms": now})
         for step in compiled["steps"]:
