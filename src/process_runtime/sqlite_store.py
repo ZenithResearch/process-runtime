@@ -101,7 +101,7 @@ class SQLiteTransaction:
         value = identity.metadata(_snapshot(*row).value) if row else None
         if value is None or (expected is not None and expected != {k: value[k] for k in ("store_id", "dataset_epoch")}):
             raise DomainError("identity_mismatch", "Requested store or dataset epoch differs")
-        return identity.describe(value, request_id, ("handoff.retire", "run.effect-settlement"))
+        return identity.describe(value, request_id, ("handoff.retire", "handoff.consume", "handoff.inspect", "run.cancel", "run.effect-settlement"))
 
     def run_events(self, run_id):
         rows = self._db().execute("SELECT body,body_hash FROM events WHERE json_extract(body,'$.data.run_id')=? ORDER BY sequence LIMIT 10001", (run_id,)).fetchall()
@@ -283,6 +283,8 @@ class SQLiteStore:
 
     def _guard(self):
         self._physical_guard()
+        if self._identity_seen and self._db().execute("PRAGMA user_version").fetchone()[0] != FOUNDATION_VERSION:
+            raise DomainError("incompatible_version", "Identified store requires its exact supported schema version")
         value = self._metadata()
         if self._identity_seen and value is None:
             raise DomainError("identity_mismatch", "Admitted owner metadata disappeared")

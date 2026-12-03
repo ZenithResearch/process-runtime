@@ -27,7 +27,9 @@ Every Runtime transaction checks the connection's metadata and the physical
 binding before reading/writing and again before committing. An application handle
 pins its complete startup metadata; a later valid restore/promotion cannot be
 silently adopted by an old process. It must restart and explicitly rebind. Direct reads,
-readiness and integrity checks also enforce the binding. A pending identity
+readiness and integrity checks also enforce the binding. Identified transactions
+require the exact supported schema version 2 on admission, each port operation
+and pre-commit, so an old process cannot continue after a future storage upgrade. A pending identity
 journal, missing/mismatched metadata, replaced database, copied sidecar, unsafe
 permissions, hard links or symlinks fail closed. Private JSON is read through a
 bounded no-follow descriptor with fstat and named-inode checks, not a
@@ -109,6 +111,9 @@ record revisions. It establishes identity, not execution authority.
 | --- | --- | --- | --- |
 | store.describe | runtime.store.describe.v1 | 0x6A | store |
 | handoff.retire | runtime.handoff.retire.v1 | 0x52 | handoffs/SHA256(canonical {source,event_id}) |
+| handoff.inspect | runtime.handoff.inspect.v1 | 0x6C | handoffs/SHA256(canonical {source,event_id}) |
+| handoff.consume | runtime.handoff.consume.v1 | 0x4D | handoffs/SHA256(canonical {source,event_id}) |
+| run.cancel | runtime.run.cancel.v1 | 0x43 | runs/{run_id} |
 | run.effect-settlement | runtime.run.effect-settlement.v1 | 0x6B | runs/{run_id}/effect-settlement |
 
 These descriptors must be separately supported and qualified by an installed
@@ -120,6 +125,26 @@ Portable closed schemas ship separately as `owner-runtime-v1.schema.json` in
 `describe_store`, `retire_handoff` and `effect_settlement`, validating exact
 request/result IDs, owner identity and closed shapes. It never imports Runtime
 persistence code and never rebases an uncertain request.
+
+## Dataset-bound admission and cancellation
+
+The same separate closed owner command channel also supports `handoff.consume`
+with the exact original `service.runtime-handoff.v1` event as payload, and
+`run.cancel` with `{run_id,expected_run_version,reason}`. Both require the expected
+store/epoch in the signed envelope and validate it inside the same writer
+transaction as mutation. An equal run or process ID in a substituted dataset
+cannot receive either operation after a stale preflight identity read.
+
+These operations delegate the existing admission/cancellation engine and retain
+its run IDs, immutable inbox, expected-version checks, cancellation semantics and
+postcommit wakeup hints. Native authority uses the existing business operation
+names/opcodes while signing the distinct owner envelope's complete exact bytes.
+No descriptor/grant is added by installing this wrapper. Results are separately
+closed owner envelopes with the receiving store/epoch/activation and the exact
+run/version/pin. Exact owner retries recover the original result after restart.
+Legacy v1 commands, results and retained outboxes are never rewritten into owner
+commands. A new command ID cannot rebase a stale cancellation or bypass a retired
+handoff.
 
 ## Atomic handoff retirement
 
@@ -142,6 +167,26 @@ No v1 result/event schema grows a retirement field. The owner result is a separa
 `owner.runtime-result.v1`; the tombstone and exact request result share a commit.
 A Service consumer must retain the verified owner receipt before treating a
 handoff as permanently unadmitted. An absent run query is never sufficient.
+
+## Exact handoff observation
+
+`owner.runtime-query.v1` operation `handoff.inspect` requires the expected
+store/epoch and exact `{source,event_id,payload_digest}`. The read verifies the
+immutable admitted event's complete digest, canonical run ID, original pin and
+source binding before returning `disposition="admitted"`, current run version and
+pin. This is a fresh owner observation, separate from any original v1 receipt.
+Neither receipt bytes nor old event/command IDs are rewritten.
+
+An absent or retired handoff returns only `disposition="not_admitted"` and the
+queried identity/content/store binding. No tombstone or retirement receipt is
+created or returned; absence never blocks a later consume and cannot satisfy a
+replacement's retire-unadmitted barrier. Changed content under an already bound
+source/event conflicts. Unknown outcomes require this exact owner read or the
+explicit retirement operation, never a guessed run ID or proof of absence.
+
+The operation is separately authorized under the receiver-local reserved 0x6C
+mapping. Missing production descriptor/permission is denied, not inferred from
+network access or another operation's grant.
 
 ## Whole-run effect settlement
 

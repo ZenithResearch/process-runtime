@@ -31,7 +31,7 @@ OPCODES = {
     "work.list": 0x63, "events.list": 0x64, "artifact.get": 0x65,
     "receipt.get": 0x66, "output.get": 0x67, "effect.get": 0x68, "attempt.get": 0x69,
 }
-OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B}
+OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B, "handoff.inspect": 0x6C}
 ALL_OPCODES = {**OPCODES, **OWNER_OPCODES}
 MAX_AUTHORITY_BYTES = 4_400_000
 MAX_CONTEXT_MS = 60_000
@@ -99,7 +99,7 @@ def resource_for(snapshot: Snapshot) -> str:
         return f"effects/{p['effect_id']}"
     if op == "events.list":
         return f"runs/{p['run_id']}/events" if "run_id" in p else "events"
-    if op in ("handoff.consume", "handoff.retire"):
+    if op in ("handoff.consume", "handoff.retire", "handoff.inspect"):
         return "handoffs/" + Snapshot.of({"source": p["source"], "event_id": p["event_id"]}).digest
     raise DomainError("unsupported_contract", "No resource projection for this operation")
 

@@ -711,6 +711,28 @@ class Runtime:
             if query["operation"] == "store.describe":
                 return info
             p = query["payload"]
+            if query["operation"] == "handoff.inspect":
+                key = stable_id("inbox-", {"source":p["source"], "event_id":p["event_id"]})
+                admitted, retired = tx.get(K.INBOX, key), tx.retirement(key)
+                if admitted is not None and retired is not None:
+                    raise DomainError("storage_unavailable", "Handoff has contradictory durable dispositions")
+                data = {**p, "store":{k:info[k] for k in ("store_id", "dataset_epoch", "activation_id")}, "disposition":"not_admitted"}
+                if retired is not None and retired["payload_digest"] != p["payload_digest"]:
+                    raise DomainError("idempotency_conflict", "Retired handoff content differs")
+                if admitted is not None:
+                    old = admitted.value.value
+                    if (old["source"] != p["source"] or old["event_id"] != p["event_id"] or old["digest"] != p["payload_digest"]):
+                        raise DomainError("idempotency_conflict", "Admitted handoff content differs")
+                    if Snapshot.of(old["event"]).digest != old["digest"]:
+                        raise DomainError("storage_unavailable", "Admitted handoff lost its exact content binding")
+                    run = load(tx, K.PROCESS_RUN, old["run_id"])
+                    if (run.record_id != stable_id("handoff-", {"source":p["source"], "event_id":p["event_id"]})
+                            or run.value.value["pin"] != old["event"]["pin"] or run.value.value.get("source_ref") != "handoff:" + key):
+                        raise DomainError("storage_unavailable", "Handoff run no longer matches original admission")
+                    data.update(disposition="admitted",run_id=run.record_id,run_version=run.version,pin=run.value.value["pin"])
+                # Absence is an observation only. In particular, this read does
+                # not expose/create a retirement receipt or block a later send.
+                return {"schema":"owner.runtime-query-result.v1", "request_id":query["request_id"], "operation":query["operation"], "data":data}
             run = load(tx, K.PROCESS_RUN, p["run_id"])
             expect(run, p["expected_run_version"])
             attempts = [r.value.value for r in records(tx, K.ATTEMPT) if r.value.value["run_id"] == run.record_id]
@@ -786,40 +808,61 @@ class Runtime:
         command = snapshot.value
         if command["schema"] != owner_contracts.COMMAND_SCHEMA:
             raise DomainError("unsupported_contract", "Expected an owner command")
-        with self.store.transaction() as tx:
+        with ExitStack() as scope:
+            admission_allowed = scope.enter_context(self.new_run_admission.hold()) if command["operation"] == "handoff.consume" else True
+            tx = scope.enter_context(self.store.transaction())
             now = self.clock()
             authority = self._authority(snapshot, evidence, now)
-            from .authority import authorize_binding
+            from .authority import authorize_binding, resource_for
             authorize_binding(authority, snapshot, now_ms=self.clock(), allow_local_dev=self.allow_local_dev, expected_audience=self.audience)
+            # The expected dataset is checked within the SAME transaction as
+            # cancellation/admission, not inferred from a preceding HTTP read.
             info = tx.store_info(command["request_id"], command["expected_store"])
             prior = tx.request_result(authority.subject_id, command["request_id"])
             if prior:
                 if prior.request_digest != snapshot.digest:
-                    raise DomainError("idempotency_conflict", "Retirement request identity changed")
+                    raise DomainError("idempotency_conflict", "Owner request identity changed")
                 return {**prior.response.value, "duplicate": True}
             tx.admit_replay(subject_id=authority.subject_id, session_id=authority.session_id, opcode=authority.opcode,
                             nonce=authority.nonce, expires_at_ms=authority.expires_at_ms)
-            p = command["payload"]
-            key = stable_id("inbox-", {"source": p["source"], "event_id": p["event_id"]})
-            admitted = tx.get(K.INBOX, key)
-            retired = tx.retirement(key)
-            if admitted is not None:
-                old = admitted.value.value
-                if old["digest"] != p["payload_digest"]:
-                    raise DomainError("idempotency_conflict", "Admitted handoff content differs")
-                run = load(tx, K.PROCESS_RUN, old["run_id"])
-                result = {**p, "disposition": "admitted", "run_id": run.record_id,
-                          "run_version": run.version, "pin": run.value.value["pin"]}
+            p, operation = command["payload"], command["operation"]
+            if operation in ("run.cancel", "handoff.consume"):
+                internal = {"schema":"runtime.command.v1", "request_id":command["request_id"], "operation":operation,
+                            "resource":resource_for(snapshot), "expected_version":p["expected_run_version"] if operation == "run.cancel" else None,
+                            "payload":{"run_id":p["run_id"], "reason":p["reason"]} if operation == "run.cancel" else p}
+                raw, version, kind = self._execute(tx, internal, authority, now, admission_allowed)
+                raw = self._execution_summary(tx, raw)
+                self._event(tx, kind, internal, version, now, raw, authority.mode)
+                run = load(tx, K.PROCESS_RUN, raw["run_id"])
+                result = {"run_id":run.record_id, "run_version":run.version, "state":run.value.value["state"], "pin":run.value.value["pin"]}
+                if operation == "handoff.consume":
+                    result["source_event_id"] = p["event_id"]
             else:
-                if retired is not None and retired["payload_digest"] != p["payload_digest"]:
-                    raise DomainError("idempotency_conflict", "Retired handoff content differs")
-                if retired is None:
-                    retired = {**p, "disposition": "retired", "retirement_id": stable_id("retired-", p),
-                               "retired_at_ms": now, "subject_id": authority.subject_id}
-                    tx.retire(key, retired)
-                result = retired
+                key = stable_id("inbox-", {"source": p["source"], "event_id": p["event_id"]})
+                admitted = tx.get(K.INBOX, key)
+                retired = tx.retirement(key)
+                if admitted is not None:
+                    old = admitted.value.value
+                    if old["digest"] != p["payload_digest"]:
+                        raise DomainError("idempotency_conflict", "Admitted handoff content differs")
+                    run = load(tx, K.PROCESS_RUN, old["run_id"])
+                    result = {**p, "disposition": "admitted", "run_id": run.record_id,
+                              "run_version": run.version, "pin": run.value.value["pin"]}
+                else:
+                    if retired is not None and retired["payload_digest"] != p["payload_digest"]:
+                        raise DomainError("idempotency_conflict", "Retired handoff content differs")
+                    if retired is None:
+                        retired = {**p, "disposition": "retired", "retirement_id": stable_id("retired-", p),
+                                   "retired_at_ms": now, "subject_id": authority.subject_id}
+                        tx.retire(key, retired)
+                    result = retired
             result = {**result, "store": {k: info[k] for k in ("store_id", "dataset_epoch", "activation_id")}}
             response = {"schema": "owner.runtime-result.v1", "request_id": command["request_id"],
                         "operation": command["operation"], "duplicate": False, "result": result}
             tx.record_result(RequestResult(authority.subject_id, command["request_id"], snapshot.digest, Snapshot.of(response)))
-            return response
+        if self.wakeups:
+            try:
+                self.flush_wakeups()
+            except Exception:
+                pass  # Hints cannot replace the committed owner result.
+        return response

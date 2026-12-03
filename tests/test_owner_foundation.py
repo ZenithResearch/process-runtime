@@ -246,6 +246,24 @@ class StoreIdentityTests(unittest.TestCase):
         self.assertEqual(caught.exception.code,'identity_required')
         self.assertEqual(self.path.stat().st_size,0)
 
+    def test_open_identified_process_refuses_future_schema_before_read_or_write(self):
+        self.fresh();self.store._db().execute('PRAGMA user_version=3')
+        for action in (lambda:self.store.get(K.PROCESS_RUN,'missing'),self.store.check_ready,self.store.event_high_watermark):
+            with self.assertRaises(DomainError) as caught:action()
+            self.assertEqual(caught.exception.code,'incompatible_version')
+        with self.assertRaises(DomainError):
+            with self.store.transaction():self.fail('unsupported future schema served')
+
+    def test_schema_upgrade_during_transaction_rolls_back_staged_writes(self):
+        self.fresh()
+        with self.assertRaises(DomainError) as caught:
+            with self.store.transaction() as tx:
+                tx.insert(Record(K.PROCESS_RUN,'not-committed',1,Snapshot.of({'state':'pending'})))
+                self.store._db().execute('PRAGMA user_version=3')
+        self.assertEqual(caught.exception.code,'incompatible_version')
+        self.assertEqual(self.store._db().execute('PRAGMA user_version').fetchone()[0],2)
+        self.assertIsNone(self.store.get(K.PROCESS_RUN,'not-committed'))
+
 
 class OwnerRuntimeTests(test_application.RuntimeApplicationTests):
     """Also rerun existing application conformance against the identified schema."""
@@ -264,7 +282,7 @@ class OwnerRuntimeTests(test_application.RuntimeApplicationTests):
         self.expected={k:info[k] for k in ('store_id','dataset_epoch')}
 
     def owner(self, operation, payload=None, request_id=None):
-        value={'schema':'owner.runtime-command.v1' if operation=='handoff.retire' else
+        value={'schema':'owner.runtime-command.v1' if operation in ('handoff.retire','handoff.consume','run.cancel') else
                'owner.store-query.v1' if operation=='store.describe' else 'owner.runtime-query.v1',
                'request_id':request_id or str(uuid.uuid4()),'operation':operation,'expected_store':self.expected}
         if payload is not None: value['payload']=payload
@@ -329,6 +347,122 @@ class OwnerRuntimeTests(test_application.RuntimeApplicationTests):
         self.assertEqual(result['pin'],self.pin)
         key=stable_id('inbox-',{'source':handoff['source'],'event_id':handoff['event_id']})
         with self.store.transaction() as tx: self.assertIsNone(tx.retirement(key))
+
+    def test_owner_cancel_exact_retry_survives_restart_and_does_not_rebase(self):
+        command=self.owner('run.cancel',{'run_id':'run-1','expected_run_version':1,'reason':'reviewed disposition'},'owner-cancel')
+        first=self.invoke(command)
+        self.assertEqual(first['result']['state'],'cancelled')
+        self.store.close();self.store=SQLiteStore(self.path);self.runtime.store=self.store
+        self.assertEqual(self.invoke(command),{**first,'duplicate':True})
+        fresh=deepcopy(command);fresh['request_id']='new-cancel'
+        with self.assertRaises(DomainError):self.invoke(fresh)
+        from process_runtime_client.owner import validate_owner_wire
+        validate_owner_wire(command,'command');validate_owner_wire(first,'result')
+
+    def test_owner_handoff_consume_and_retirement_share_the_same_atomic_slot(self):
+        first_handoff=self.handoff('bound-admitted')
+        consume=self.owner('handoff.consume',first_handoff,'bound-consume')
+        first=self.invoke(consume)
+        self.assertEqual(self.invoke(consume),{**first,'duplicate':True})
+        retired=self.invoke(self.retirement(first_handoff))['result']
+        self.assertEqual(retired['disposition'],'admitted')
+        self.assertEqual(retired['run_id'],first['result']['run_id'])
+        second_handoff=self.handoff('bound-retired')
+        self.invoke(self.retirement(second_handoff))
+        with self.assertRaises(DomainError) as caught:self.invoke(self.owner('handoff.consume',second_handoff))
+        self.assertEqual(caught.exception.code,'not_ready')
+        from process_runtime_client.owner import validate_owner_wire
+        validate_owner_wire(first,'result')
+
+    def test_bound_handoff_publishes_only_postcommit_wakeup_hints(self):
+        observed=[]
+        store=self.store
+        class Bus:
+            def notify(self,sequence):
+                self_run=stable_id('handoff-',{'source':'service://source-store','event_id':'owner-wakeup'})
+                observed.append((sequence,store.get(K.PROCESS_RUN,self_run) is not None))
+        self.runtime.wakeups=Bus()
+        self.invoke(self.owner('handoff.consume',self.handoff('owner-wakeup')))
+        self.assertTrue(observed);self.assertTrue(all(committed for _,committed in observed))
+        self.assertEqual(max(sequence for sequence,_ in observed),store.event_high_watermark())
+
+    def test_equal_run_and_process_ids_in_another_dataset_cannot_receive_bound_mutations(self):
+        other=OwnerRuntimeTests('test_owner_identity_is_exact_bound_closed_and_receiver_authorized');other.setUp()
+        try:
+            self.assertEqual(other.pin,self.pin)
+            cancel=self.owner('run.cancel',{'run_id':'run-1','expected_run_version':1,'reason':'exact original owner'})
+            consume=self.owner('handoff.consume',self.handoff('substituted-owner'))
+            for command in (cancel,consume):
+                with self.assertRaises(DomainError) as caught:other.invoke(command)
+                self.assertEqual(caught.exception.code,'identity_mismatch')
+            self.assertEqual(other.query('run.get',{'run_id':'run-1'})['state'],'pending')
+            key=stable_id('inbox-',{'source':consume['payload']['source'],'event_id':consume['payload']['event_id']})
+            self.assertIsNone(other.store.get(K.INBOX,key))
+            self.assertEqual(self.query('run.get',{'run_id':'run-1'})['state'],'pending')
+        finally:other.tearDown()
+
+    def test_bound_handoff_preserves_public_large_payload_contract_without_truncation(self):
+        event=self.handoff('large-owner-envelope');event['inputs']={'message':'x'*100000}
+        request=self.owner('handoff.consume',event)
+        snapshot=validate_owner(request)
+        self.assertGreater(len(snapshot.text.encode()),65536)
+        self.assertEqual(snapshot.value['payload'],event)
+        from process_runtime_client.owner import validate_owner_wire
+        validate_owner_wire(request,'command')
+
+    def inspect(self,event):
+        return self.invoke(self.owner('handoff.inspect',{'source':event['source'],'event_id':event['event_id'],'payload_digest':Snapshot.of(event).digest}))
+
+    def test_handoff_inspection_is_readonly_absence_not_a_retirement_barrier(self):
+        event=self.handoff('inspect-first');before=self.store.event_high_watermark()
+        absent=self.inspect(event)
+        self.assertEqual(absent['data']['disposition'],'not_admitted')
+        self.assertNotIn('retirement_id',absent['data'])
+        self.assertEqual(before,self.store.event_high_watermark())
+        key=stable_id('inbox-',{'source':event['source'],'event_id':event['event_id']})
+        with self.store.transaction() as tx:
+            self.assertIsNone(tx.get(K.INBOX,key));self.assertIsNone(tx.retirement(key))
+        consumed=self.invoke(self.owner('handoff.consume',event))
+        self.assertEqual(self.inspect(event)['data']['run_id'],consumed['result']['run_id'])
+        from process_runtime_client.owner import validate_owner_wire
+        validate_owner_wire(absent,'query_result')
+
+    def test_legacy_handoff_inspection_recovers_canonical_run_without_rewriting_receipt(self):
+        event=self.handoff('legacy-inspect');command=self.envelope('handoff.consume',event,None,'legacy-admit')
+        original=self.runtime.execute(command)
+        observed=self.inspect(event)['data']
+        self.assertEqual(observed['disposition'],'admitted');self.assertEqual(observed['run_id'],original['result']['run_id'])
+        self.assertEqual(observed['pin'],self.pin)
+        self.assertEqual(self.runtime.execute(command),{**original,'duplicate':True})
+        changed={**event,'inputs':{'number':99}}
+        with self.assertRaises(DomainError) as caught:self.inspect(changed)
+        self.assertEqual(caught.exception.code,'idempotency_conflict')
+
+    def test_retired_inspection_stays_not_admitted_and_requires_exact_content(self):
+        event=self.handoff('inspect-retired');receipt=self.invoke(self.retirement(event))
+        observed=self.inspect(event)['data']
+        self.assertEqual(observed['disposition'],'not_admitted');self.assertNotIn('retirement_id',observed)
+        self.assertEqual(self.invoke(self.retirement(event))['result'],receipt['result'])
+        changed={**event,'inputs':{'number':99}}
+        with self.assertRaises(DomainError):self.inspect(changed)
+
+    def test_inspection_default_deny_and_other_dataset_pin_are_enforced(self):
+        event=self.handoff('private-inspection');query=self.owner('handoff.inspect',{'source':event['source'],'event_id':event['event_id'],'payload_digest':Snapshot.of(event).digest})
+        from process_runtime.authority import DenyAllVerifier
+        self.runtime.verifier=DenyAllVerifier()
+        with self.assertRaises(DomainError) as caught:self.runtime.owner_query(query)
+        self.assertEqual(caught.exception.code,'unauthenticated')
+        query['expected_store']=dict(query['expected_store'],store_id=str(uuid.uuid4()))
+        with self.assertRaises(DomainError) as caught:self.invoke(query)
+        self.assertEqual(caught.exception.code,'identity_mismatch')
+
+    def test_inspection_rejects_hash_valid_run_that_lost_original_pin_binding(self):
+        event=self.handoff('inspect-binding');admitted=self.invoke(self.owner('handoff.consume',event))
+        record=self.store.get(K.PROCESS_RUN,admitted['result']['run_id']);value=record.value.value
+        value['pin']={**value['pin'],'compilation_hash':'b'*64};snapshot=Snapshot.of(value)
+        self.store._db().execute('UPDATE process_run SET body=?,body_hash=? WHERE id=?',(snapshot.text,snapshot.digest,record.record_id))
+        with self.assertRaises(DomainError) as caught:self.inspect(event)
+        self.assertEqual(caught.exception.code,'storage_unavailable')
 
     def test_concurrent_consume_and_retire_have_one_atomic_disposition(self):
         # One Runtime writer serializes transactions; race both entry points with

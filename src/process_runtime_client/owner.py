@@ -21,9 +21,28 @@ class OwnerRuntimeClient(RuntimeClient):
             'operation':'store.describe','expected_store':expected_store}, 'store_query', 'store_info', evidence)
 
     def retire_handoff(self, command, evidence=None):
+        if type(command) is not dict or command.get("operation") != "handoff.retire":
+            raise RuntimeClientError("incompatible_version")
+        return self._owner_send('commands',command,'command','result',evidence)
+
+    def consume_handoff(self, command, evidence=None):
+        if type(command) is not dict or command.get("operation") != "handoff.consume":
+            raise RuntimeClientError("incompatible_version")
+        return self._owner_send('commands',command,'command','result',evidence)
+
+    def cancel_run(self, command, evidence=None):
+        if type(command) is not dict or command.get("operation") != "run.cancel":
+            raise RuntimeClientError("incompatible_version")
         return self._owner_send('commands',command,'command','result',evidence)
 
     def effect_settlement(self, query, evidence=None):
+        if type(query) is not dict or query.get("operation") != "run.effect-settlement":
+            raise RuntimeClientError("incompatible_version")
+        return self._owner_send('queries',query,'query','query_result',evidence)
+
+    def inspect_handoff(self, query, evidence=None):
+        if type(query) is not dict or query.get("operation") != "handoff.inspect":
+            raise RuntimeClientError("incompatible_version")
         return self._owner_send('queries',query,'query','query_result',evidence)
 
     def _owner_send(self, path, body, kind, response_kind, evidence):
