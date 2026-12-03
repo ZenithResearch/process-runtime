@@ -31,9 +31,14 @@ def public_policy(fixture, *, start=999000, end=1200000, requests=None):
     body = Snapshot(fixture['request'])
     bodies = requests or [body]
     key = VerifierKey('synthetic-verifier', fixture['public_key_hex'], not_before=start//1000, not_after=end//1000)
+    permissions=[]
+    for item in bodies:
+        permission=asdict(PermissionRule('synthetic-subject',operation_name(item),resource_for(item),'allow',start,end,key_id='synthetic-holder'))
+        permission.pop('owner_runtime_store')
+        permissions.append(permission)
     return {'schema': POLICY_SCHEMA, 'audience': DEFAULT_AUDIENCE, 'keys': [asdict(key)],
             'descriptors': [{'operation': operation_name(item), 'fingerprint': 'a'*64, 'handler_id': 'runtime-v1'} for item in bodies],
-            'permissions': [asdict(PermissionRule('synthetic-subject', operation_name(item), resource_for(item), 'allow', start, end, key_id='synthetic-holder')) for item in bodies],
+            'permissions': permissions,
             'revoked_subject_keys': []}
 
 

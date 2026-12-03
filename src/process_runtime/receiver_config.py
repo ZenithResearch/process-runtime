@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import stat
 
-from .authority import (NativeSecSHelper, ALL_OPCODES, PermissionRule, ReceiverPolicy,
+from .authority import (NativeSecSHelper, ALL_OPCODES, OwnerRuntimeStore, PermissionRule, ReceiverPolicy,
                         SecSExecutionAuthorityVerifier, VerifierKey, _object, operation_name)
 from .domain import DomainError, digest
 
@@ -137,7 +137,12 @@ class FileReceiverPolicy:
                 descriptors.append((item["operation"], item["fingerprint"], item["handler_id"]))
             rules = []
             for item in _array(value["permissions"], 1024):
-                _closed(item, ("subject_id", "operation", "resource", "effect", "not_before_ms", "not_after_ms", "resource_match", "key_id", "active"))
+                fields=("subject_id","operation","resource","effect","not_before_ms","not_after_ms","resource_match","key_id","active")
+                if type(item) is dict and "owner_runtime_store" in item:
+                    _closed(item,(*fields,"owner_runtime_store"))
+                    item={**item,"owner_runtime_store":OwnerRuntimeStore.parse(item["owner_runtime_store"])}
+                else:
+                    _closed(item,fields)
                 rules.append(PermissionRule(**item))
             revocations = []
             for item in _array(value["revoked_subject_keys"], 1024):
@@ -167,12 +172,7 @@ class ConfiguredReceiverVerifier(SecSExecutionAuthorityVerifier):
                 raise DomainError("forbidden", "Receiver policy changed during native verification")
             # The kernel rechecks time after helper latency. Its effective deadline
             # must also cover local grant/key windows and impending matching denies.
-            matching = [rule for rule in policy.rules if rule.active
-                        and rule.subject_id == verified.subject_id
-                        and (rule.key_id is None or rule.key_id == verified.key_id)
-                        and rule.operation == operation_name(command)
-                        and (rule.resource == verified.resource if rule.resource_match == "exact"
-                             else verified.resource.startswith(rule.resource))]
+            matching=policy.matching_permissions(verified.subject_id,verified.key_id,operation_name(command),verified.resource,command.value)
             deadlines = [verified.expires_at_ms,
                          max(rule.not_after_ms for rule in matching if rule.effect == "allow"
                              and rule.not_before_ms <= now_ms < rule.not_after_ms)]
