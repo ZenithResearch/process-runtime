@@ -39,6 +39,7 @@ PROCEDURE_QUERIES = ("procedure.source.get", "procedure.file.get", "procedure.so
 PROCEDURE_OPCODES = {operation: 0x70 + index for index, operation in enumerate(PROCEDURE_COMMANDS + PROCEDURE_QUERIES)}
 ALL_OPCODES = {**OPCODES, **OWNER_OPCODES, **PROCEDURE_OPCODES}
 PROCEDURE_STABLE_KEY = r"[a-z][a-z0-9._-]{0,63}"
+OWNER_HANDOFF_OPERATIONS = frozenset({"handoff.consume", "handoff.retire", "handoff.inspect", "run.cancel", "run.effect-settlement"})
 MAX_AUTHORITY_BYTES = 4_400_000
 MAX_CONTEXT_MS = 60_000
 MAX_NATIVE_PROOF_BYTES = 16_384
@@ -242,6 +243,23 @@ class VerifierKey:
 
 
 @dataclass(frozen=True)
+class OwnerRuntimeStore:
+    store_id: str
+    dataset_epoch: str
+
+    def __post_init__(self):
+        from .store_identity import uuid_text
+        if not uuid_text(self.store_id) or not uuid_text(self.dataset_epoch):
+            raise ValueError("Owner Runtime permission requires canonical Store and dataset identifiers")
+
+    @classmethod
+    def parse(cls, value):
+        if type(value) is not dict or set(value) != {"store_id","dataset_epoch"}:
+            raise ValueError("Owner Runtime permission requires an exact Store selector")
+        return cls(**value)
+
+
+@dataclass(frozen=True)
 class PermissionRule:
     subject_id: str
     operation: str
@@ -252,6 +270,7 @@ class PermissionRule:
     resource_match: str = "exact"
     key_id: str | None = None
     active: bool = True
+    owner_runtime_store: OwnerRuntimeStore | None = None
 
     def __post_init__(self):
         identifier(self.subject_id)
@@ -266,11 +285,18 @@ class PermissionRule:
                 or type(self.not_before_ms) is not int or type(self.not_after_ms) is not int
                 or not 0 <= self.not_before_ms < self.not_after_ms):
             raise ValueError("Invalid exact or explicit prefix receiver permission")
-        procedure = self.operation.removeprefix("runtime.").removesuffix(".v1")
-        if procedure in PROCEDURE_OPCODES:
-            target = "catalog" if procedure == "procedure.source.catalog" else f"sources/{PROCEDURE_STABLE_KEY}"
+        operation = self.operation.removeprefix("runtime.").removesuffix(".v1")
+        if operation in PROCEDURE_OPCODES:
+            target = "catalog" if operation == "procedure.source.catalog" else f"sources/{PROCEDURE_STABLE_KEY}"
             if self.resource_match != "exact" or not re.fullmatch(f"procedures/{PROCEDURE_STABLE_KEY}/{target}", self.resource):
                 raise ValueError("Procedure permissions require an exact namespace and resource")
+        if self.owner_runtime_store is not None:
+            run = r"runs/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
+            pattern = (r"handoffs/[a-f0-9]{64}" if operation.startswith("handoff.") else run
+                       if operation=="run.cancel" else run+r"/effect-settlement" if operation=="run.effect-settlement" else "store")
+            if (not isinstance(self.owner_runtime_store,OwnerRuntimeStore) or operation not in OWNER_HANDOFF_OPERATIONS|{"store.describe"}
+                or self.resource_match!="exact" or re.fullmatch(pattern,self.resource) is None):
+                raise ValueError("Owner Runtime permissions require a selected operation and exact resource")
 
 
 @dataclass(frozen=True)
@@ -297,13 +323,23 @@ class ReceiverPolicy:
         for subject, key in self.revoked_subject_keys:
             identifier(subject); identifier(key)
 
-    def require_permission(self, subject: str, key: str, operation: str, resource: str, now_ms: int) -> None:
+    def matching_permissions(self, subject, key, operation, resource, request=None):
+        from .owner_contracts import COMMAND_SCHEMA, QUERY_SCHEMA, STORE_SCHEMA
+        operation_body=request.get("operation") if request else None
+        schema=request.get("schema") if request else None
+        owner_only=schema in {COMMAND_SCHEMA,QUERY_SCHEMA} and operation_body in OWNER_HANDOFF_OPERATIONS
+        expected=request.get("expected_store") if schema in {COMMAND_SCHEMA,QUERY_SCHEMA,STORE_SCHEMA} else None
+        selected=OwnerRuntimeStore.parse(expected) if expected is not None else None
+        return [rule for rule in self.rules if rule.active and rule.subject_id==subject
+                and (rule.key_id is None or rule.key_id==key) and rule.operation==operation
+                and (rule.resource==resource if rule.resource_match=="exact" else resource.startswith(rule.resource))
+                and (rule.owner_runtime_store==selected if rule.owner_runtime_store is not None else not owner_only or rule.effect=="deny")]
+
+    def require_permission(self, subject: str, key: str, operation: str, resource: str, now_ms: int, *, request=None) -> None:
         if (subject, key) in self.revoked_subject_keys:
             raise DomainError("forbidden", "Subject key is revoked")
-        matching = [rule for rule in self.rules if rule.active and rule.subject_id == subject
-                    and (rule.key_id is None or rule.key_id == key) and rule.operation == operation
-                    and rule.not_before_ms <= now_ms < rule.not_after_ms
-                    and (rule.resource == resource if rule.resource_match == "exact" else resource.startswith(rule.resource))]
+        matching = [rule for rule in self.matching_permissions(subject,key,operation,resource,request)
+                    if rule.not_before_ms<=now_ms<rule.not_after_ms]
         if not any(rule.effect == "allow" for rule in matching) or any(rule.effect == "deny" for rule in matching):
             raise DomainError("forbidden", "Receiver permissions deny this operation and resource")
 
@@ -383,7 +419,7 @@ class SecSExecutionAuthorityVerifier:
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise DomainError("unauthenticated", "Native verified context is incompatible with this receiver") from exc
         authorize_binding(verified, command, now_ms, expected_audience=policy.audience)
-        policy.require_permission(verified.subject_id, verified.key_id, name, verified.resource, now_ms)
+        policy.require_permission(verified.subject_id, verified.key_id, name, verified.resource, now_ms, request=body)
         if body["operation"] in PROCEDURE_OPCODES:
             try:
                 unchanged = self.load_policy() == policy
