@@ -23,6 +23,7 @@ ERROR_STATUS = {"unauthenticated": 401, "forbidden": 403, "not_found": 404,
                 "version_conflict": 409, "idempotency_conflict": 409, "not_ready": 409,
                 "stale_fence": 409, "lease_expired": 409, "replay_rejected": 409,
                 "unknown_outcome": 409, "storage_unavailable": 503}
+OWNER_ERROR_STATUS = {"identity_required": 409, "identity_mismatch": 409, "handoff_retired": 409}
 
 
 _AUTH_DIAGNOSTIC_LINES = {
@@ -97,7 +98,15 @@ def make_server(runtime, *, host="127.0.0.1", port=0):
             except (BrokenPipeError, ConnectionResetError):
                 pass
         def error(self, error, request_id=None):
-            code = error.code if error.code in ERROR_CODES else "malformed_request"
+            owner = self.path.startswith("/owner/v1/") or self.path == "/v1/store/queries"
+            allowed = ERROR_CODES + tuple(OWNER_ERROR_STATUS) if owner else ERROR_CODES
+            code = error.code if error.code in allowed else "malformed_request"
+            if owner:
+                self.reply(OWNER_ERROR_STATUS.get(code, ERROR_STATUS.get(code, 400)),
+                           {"schema": "owner.runtime-error.v1", "request_id": request_id, "code": code,
+                            "detail": "Runtime owner request was rejected: " + code,
+                            "retryable": code == "storage_unavailable"})
+                return
             self.reply(ERROR_STATUS.get(code, 400), {"schema": "runtime.error.v1", "request_id": request_id,
                        "code": code, "detail": "Runtime request was rejected: " + code,
                        "retryable": code == "storage_unavailable" or getattr(error, "retryable", False) is True})
@@ -146,7 +155,7 @@ def make_server(runtime, *, host="127.0.0.1", port=0):
             admitted = False
             auth_diagnostic = None
             try:
-                if self.path not in ("/v1/commands", "/v1/queries"):
+                if self.path not in ("/v1/commands", "/v1/queries", "/v1/store/queries", "/owner/v1/commands", "/owner/v1/queries"):
                     raise DomainError("not_found", "Unknown route")
                 lengths = self.headers.get_all("Content-Length", [])
                 if (len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= MAX_TRANSPORT_BYTES
@@ -178,7 +187,10 @@ def make_server(runtime, *, host="127.0.0.1", port=0):
                         request_id = identifier(supplied_id)
                     except DomainError:
                         pass
-                action = runtime.execute if self.path == "/v1/commands" else runtime.query
+                if self.path == "/v1/store/queries" and (type(request) is not dict or request.get("schema") != "owner.store-query.v1"):
+                    raise DomainError("unsupported_contract", "Expected the separate owner identity channel")
+                action = getattr(runtime, {"/v1/commands": "execute", "/v1/queries": "query", "/v1/store/queries": "owner_query",
+                                 "/owner/v1/commands": "owner_execute", "/owner/v1/queries": "owner_query"}[self.path])
                 result = action(request, authority)
                 self.reply(200, result)
             except DomainError as error:

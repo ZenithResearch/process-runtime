@@ -31,6 +31,8 @@ OPCODES = {
     "work.list": 0x63, "events.list": 0x64, "artifact.get": 0x65,
     "receipt.get": 0x66, "output.get": 0x67, "effect.get": 0x68, "attempt.get": 0x69,
 }
+OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B}
+ALL_OPCODES = {**OPCODES, **OWNER_OPCODES}
 MAX_AUTHORITY_BYTES = 4_400_000
 MAX_CONTEXT_MS = 60_000
 MAX_NATIVE_PROOF_BYTES = 16_384
@@ -46,10 +48,14 @@ def _request(snapshot: Snapshot) -> dict:
     if not isinstance(snapshot, Snapshot):
         raise DomainError("malformed_request", "Expected retained request snapshot")
     body = snapshot.value
-    if type(body) is not dict or body.get("schema") not in ("runtime.command.v1", "runtime.query.v1"):
+    from . import owner_contracts
+    if type(body) is dict and body.get("schema") in owner_contracts.SCHEMAS:
+        owner_contracts.validate(body)
+    elif type(body) is not dict or body.get("schema") not in ("runtime.command.v1", "runtime.query.v1"):
         raise DomainError("malformed_request", "Unsupported request envelope")
-    validate(body, "command" if body["schema"] == "runtime.command.v1" else "query")
-    if body["operation"] not in OPCODES:
+    else:
+        validate(body, "command" if body["schema"] == "runtime.command.v1" else "query")
+    if body["operation"] not in ALL_OPCODES:
         raise DomainError("unsupported_contract", "Operation has no receiver-local opcode")
     return body
 
@@ -60,7 +66,11 @@ def operation_name(snapshot: Snapshot) -> str:
 
 def resource_for(snapshot: Snapshot) -> str:
     body = _request(snapshot)
-    op, p = body["operation"], body["payload"]
+    op, p = body["operation"], body.get("payload", {})
+    if op == "store.describe":
+        return "store"
+    if op == "run.effect-settlement":
+        return f"runs/{p['run_id']}/effect-settlement"
     if op == "process.draft.put":
         return f"processes/{p['draft']['process_id']}"
     if op in ("process.publish", "process.get"):
@@ -89,7 +99,7 @@ def resource_for(snapshot: Snapshot) -> str:
         return f"effects/{p['effect_id']}"
     if op == "events.list":
         return f"runs/{p['run_id']}/events" if "run_id" in p else "events"
-    if op == "handoff.consume":
+    if op in ("handoff.consume", "handoff.retire"):
         return "handoffs/" + Snapshot.of({"source": p["source"], "event_id": p["event_id"]}).digest
     raise DomainError("unsupported_contract", "No resource projection for this operation")
 
@@ -118,7 +128,7 @@ def authorize_binding(verified: VerifiedAuthority, snapshot: Snapshot, now_ms: i
         raise DomainError("unauthenticated", "Authority mode is not admitted by this receiver", diagnostic_reason="authority_mode_not_admitted")
     if (verified.audience != expected_audience or verified.operation != body["operation"]
             or verified.resource != resource_for(snapshot) or verified.request_digest != snapshot.digest
-            or type(verified.opcode) is not int or verified.opcode != OPCODES[body["operation"]]
+            or type(verified.opcode) is not int or verified.opcode != ALL_OPCODES[body["operation"]]
             or not _hex(verified.session_id, 32) or not _hex(verified.nonce, 24)):
         raise DomainError("forbidden", "Authority does not bind this exact request")
     if body["schema"] == "runtime.command.v1" and body["resource"] != verified.resource:
@@ -185,7 +195,7 @@ class LocalDevUntrustedVerifier:
             raise DomainError("unauthenticated", "Expected explicit local development authority", diagnostic_reason="local_dev_envelope_shape")
         verified = VerifiedAuthority(self.subject_id, "local-dev", self.audience, body["operation"],
             resource_for(command), command.digest, value["issued_at_ms"], value["expires_at_ms"],
-            value["session_id"], OPCODES[body["operation"]], value["nonce"],
+            value["session_id"], ALL_OPCODES[body["operation"]], value["nonce"],
             Snapshot.of({"mode": "local_dev_untrusted", "operation": operation_name(command)}).digest,
             "local_dev_untrusted")
         authorize_binding(verified, command, now_ms, allow_local_dev=True, expected_audience=self.audience)
@@ -227,7 +237,7 @@ class PermissionRule:
         identifier(self.subject_id)
         if self.key_id is not None:
             identifier(self.key_id)
-        if (self.operation not in {f"runtime.{op}.v1" for op in OPCODES}
+        if (self.operation not in {f"runtime.{op}.v1" for op in ALL_OPCODES}
                 or self.effect not in ("allow", "deny") or type(self.resource) is not str
                 or not 1 <= len(self.resource) <= 4096 or any(ord(c) < 32 for c in self.resource)
                 or "*" in self.resource or self.resource_match not in ("exact", "prefix")
@@ -256,7 +266,7 @@ class ReceiverPolicy:
             raise ValueError("Receiver policy must be immutable and explicit")
         names = set()
         for name, fingerprint, handler in self.descriptors:
-            if name in names or name not in {f"runtime.{op}.v1" for op in OPCODES}:
+            if name in names or name not in {f"runtime.{op}.v1" for op in ALL_OPCODES}:
                 raise ValueError("Duplicate or unsupported receiver descriptor")
             names.add(name); digest(fingerprint); identifier(handler)
         for subject, key in self.revoked_subject_keys:

@@ -18,6 +18,8 @@ def main(argv=None):
     parser.add_argument("--local-dev-subject", default="local-runtime-developer")
     parser.add_argument("--admission-policy", help="Absolute owner-private new-run admission policy")
     parser.add_argument("--receiver-config", help="Absolute owner-private native receiver configuration")
+    parser.add_argument("--identity-mode", choices=("legacy", "required"), default="legacy",
+                        help="Required mode refuses existing datasets without explicit owner identity migration")
     args = parser.parse_args(argv)
     if args.environment == "production" and args.local_dev_untrusted:
         parser.error("local_dev_untrusted is prohibited in production")
@@ -29,7 +31,7 @@ def main(argv=None):
                     LocalDevUntrustedVerifier(args.local_dev_subject) if args.local_dev_untrusted else None)
         admission = FileAdmissionGate(args.admission_policy) if args.admission_policy is not None else None
         # Invalid receiver configuration rejects before creating/opening storage.
-        store = SQLiteStore(args.database)
+        store = SQLiteStore(args.database, identity_mode=args.identity_mode)
         runtime = Runtime(store, verifier=verifier, environment=args.environment,
                           allow_local_dev_untrusted=args.local_dev_untrusted,
                           audience=getattr(verifier, "audience", DEFAULT_AUDIENCE),

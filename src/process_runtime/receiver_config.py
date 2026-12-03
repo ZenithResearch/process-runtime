@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import stat
 
-from .authority import (NativeSecSHelper, OPCODES, PermissionRule, ReceiverPolicy,
+from .authority import (NativeSecSHelper, ALL_OPCODES, PermissionRule, ReceiverPolicy,
                         SecSExecutionAuthorityVerifier, VerifierKey, _object, operation_name)
 from .domain import DomainError, digest
 
@@ -132,7 +132,7 @@ class FileReceiverPolicy:
             if len({key.key_id for key in keys}) != len(keys):
                 raise ReceiverConfigurationError("Verifier key identities must be unique")
             descriptors = []
-            for item in _array(value["descriptors"], len(OPCODES)):
+            for item in _array(value["descriptors"], len(ALL_OPCODES)):
                 _closed(item, ("operation", "fingerprint", "handler_id"))
                 descriptors.append((item["operation"], item["fingerprint"], item["handler_id"]))
             rules = []

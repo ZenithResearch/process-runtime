@@ -1,0 +1,883 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zenith:process-runtime:owner-foundation:v1",
+  "$defs": {
+    "store_query": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.store-query.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "operation": {
+          "const": "store.describe"
+        },
+        "expected_store": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "store_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                },
+                "dataset_epoch": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                }
+              },
+              "required": [
+                "store_id",
+                "dataset_epoch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "operation",
+        "expected_store"
+      ],
+      "additionalProperties": false
+    },
+    "query": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.runtime-query.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "operation": {
+          "const": "run.effect-settlement"
+        },
+        "expected_store": {
+          "type": "object",
+          "properties": {
+            "store_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+            },
+            "dataset_epoch": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "store_id",
+            "dataset_epoch"
+          ],
+          "additionalProperties": false
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "expected_run_version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "run_id",
+            "expected_run_version"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "operation",
+        "expected_store",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.runtime-command.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "operation": {
+          "const": "handoff.retire"
+        },
+        "expected_store": {
+          "type": "object",
+          "properties": {
+            "store_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+            },
+            "dataset_epoch": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "store_id",
+            "dataset_epoch"
+          ],
+          "additionalProperties": false
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "event_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "payload_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "source",
+            "event_id",
+            "payload_digest"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "operation",
+        "expected_store",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "store_info": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.store-info.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "service": {
+          "const": "process-runtime"
+        },
+        "store_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+        },
+        "dataset_epoch": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+        },
+        "activation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "service",
+        "store_id",
+        "dataset_epoch",
+        "activation_id",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.runtime-result.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "operation": {
+          "const": "handoff.retire"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "event_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                },
+                "payload_digest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                },
+                "store": {
+                  "type": "object",
+                  "properties": {
+                    "store_id": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                    },
+                    "dataset_epoch": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                    },
+                    "activation_id": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                    }
+                  },
+                  "required": [
+                    "store_id",
+                    "dataset_epoch",
+                    "activation_id"
+                  ],
+                  "additionalProperties": false
+                },
+                "disposition": {
+                  "const": "admitted"
+                },
+                "run_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                },
+                "run_version": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "pin": {
+                  "type": "object",
+                  "properties": {
+                    "process_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                    },
+                    "process_version": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                    },
+                    "compilation_hash": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                    }
+                  },
+                  "required": [
+                    "process_id",
+                    "process_version",
+                    "compilation_hash"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "source",
+                "event_id",
+                "payload_digest",
+                "store",
+                "disposition",
+                "run_id",
+                "run_version",
+                "pin"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "event_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                },
+                "payload_digest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                },
+                "store": {
+                  "type": "object",
+                  "properties": {
+                    "store_id": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                    },
+                    "dataset_epoch": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                    },
+                    "activation_id": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                    }
+                  },
+                  "required": [
+                    "store_id",
+                    "dataset_epoch",
+                    "activation_id"
+                  ],
+                  "additionalProperties": false
+                },
+                "disposition": {
+                  "const": "retired"
+                },
+                "retirement_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                },
+                "retired_at_ms": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "subject_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                }
+              },
+              "required": [
+                "source",
+                "event_id",
+                "payload_digest",
+                "store",
+                "disposition",
+                "retirement_id",
+                "retired_at_ms",
+                "subject_id"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "operation",
+        "duplicate",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "query_result": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.runtime-query-result.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "operation": {
+          "const": "run.effect-settlement"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "store": {
+              "type": "object",
+              "properties": {
+                "store_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                },
+                "dataset_epoch": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                },
+                "activation_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+                }
+              },
+              "required": [
+                "store_id",
+                "dataset_epoch",
+                "activation_id"
+              ],
+              "additionalProperties": false
+            },
+            "run": {
+              "type": "object",
+              "properties": {
+                "run_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "state": {
+                  "enum": [
+                    "pending",
+                    "running",
+                    "blocked",
+                    "succeeded",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "pin": {
+                  "type": "object",
+                  "properties": {
+                    "process_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                    },
+                    "process_version": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                    },
+                    "compilation_hash": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                    }
+                  },
+                  "required": [
+                    "process_id",
+                    "process_version",
+                    "compilation_hash"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "run_id",
+                "version",
+                "state",
+                "pin"
+              ],
+              "additionalProperties": false
+            },
+            "steps": {
+              "type": "array",
+              "maxItems": 10000,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "step_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "state": {
+                    "enum": [
+                      "waiting",
+                      "ready",
+                      "running",
+                      "blocked",
+                      "succeeded",
+                      "failed",
+                      "cancelled"
+                    ]
+                  },
+                  "attempt_id": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "attempt_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "fence": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "step_id",
+                  "version",
+                  "state",
+                  "attempt_id",
+                  "attempt_count",
+                  "fence"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "attempts": {
+              "type": "array",
+              "maxItems": 10000,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "attempt_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "run_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "step_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "ordinal": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "state": {
+                    "enum": [
+                      "active",
+                      "succeeded",
+                      "failed",
+                      "released",
+                      "expired",
+                      "cancelled"
+                    ]
+                  },
+                  "fence": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "actor_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "receipt": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "receipt_id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                          },
+                          "digest": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                          }
+                        },
+                        "required": [
+                          "receipt_id",
+                          "digest"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "record_digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                  }
+                },
+                "required": [
+                  "attempt_id",
+                  "run_id",
+                  "step_id",
+                  "version",
+                  "ordinal",
+                  "state",
+                  "fence",
+                  "actor_id",
+                  "receipt",
+                  "record_digest"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "effects": {
+              "type": "array",
+              "maxItems": 10000,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "effect_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "run_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "step_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "attempt_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "fence": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "state": {
+                    "enum": [
+                      "intent",
+                      "dispatched",
+                      "acknowledged",
+                      "succeeded",
+                      "failed",
+                      "unknown"
+                    ]
+                  },
+                  "integration": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "request_digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                  },
+                  "provider_reference": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "observation_digest": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "record_digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+                  }
+                },
+                "required": [
+                  "effect_id",
+                  "run_id",
+                  "step_id",
+                  "attempt_id",
+                  "fence",
+                  "version",
+                  "state",
+                  "integration",
+                  "request_digest",
+                  "provider_reference",
+                  "observation_digest",
+                  "record_digest"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "complete": {
+              "const": true
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "blockers": {
+              "type": "array",
+              "maxItems": 10000,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "run",
+                      "attempt",
+                      "effect"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+                  },
+                  "reason": {
+                    "enum": [
+                      "not_terminal",
+                      "unresolved_external_outcome"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "attempt_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "effect_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "effect_inventory_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+            },
+            "cursor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "high_watermark": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "store",
+            "run",
+            "steps",
+            "attempts",
+            "effects",
+            "complete",
+            "settled",
+            "blockers",
+            "attempt_count",
+            "effect_count",
+            "effect_inventory_digest",
+            "cursor",
+            "high_watermark"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "operation",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "owner.runtime-error.v1"
+        },
+        "request_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code": {
+          "enum": [
+            "unsupported_contract",
+            "malformed_request",
+            "unauthenticated",
+            "forbidden",
+            "replay_rejected",
+            "not_found",
+            "version_conflict",
+            "idempotency_conflict",
+            "invalid_dag",
+            "type_mismatch",
+            "not_ready",
+            "capability_mismatch",
+            "lease_expired",
+            "stale_fence",
+            "terminal_attempt",
+            "immutable_record",
+            "incompatible_version",
+            "cursor_gap",
+            "storage_unavailable",
+            "unknown_outcome",
+            "identity_required",
+            "identity_mismatch",
+            "handoff_retired"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "code",
+        "detail",
+        "retryable"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
