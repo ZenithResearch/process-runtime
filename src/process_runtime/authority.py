@@ -31,7 +31,7 @@ OPCODES = {
     "work.list": 0x63, "events.list": 0x64, "artifact.get": 0x65,
     "receipt.get": 0x66, "output.get": 0x67, "effect.get": 0x68, "attempt.get": 0x69,
 }
-OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B, "handoff.inspect": 0x6C}
+OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B, "handoff.inspect": 0x6C, "version.graph": 0x6D, "run.observation": 0x6E}
 ALL_OPCODES = {**OPCODES, **OWNER_OPCODES}
 MAX_AUTHORITY_BYTES = 4_400_000
 MAX_CONTEXT_MS = 60_000
@@ -69,6 +69,10 @@ def resource_for(snapshot: Snapshot) -> str:
     op, p = body["operation"], body.get("payload", {})
     if op == "store.describe":
         return "store"
+    if op == "version.graph":
+        return f"versions/{p['pin']['process_version']}/graph"
+    if op == "run.observation":
+        return f"runs/{p['run_id']}/observation"
     if op == "run.effect-settlement":
         return f"runs/{p['run_id']}/effect-settlement"
     if op == "process.draft.put":

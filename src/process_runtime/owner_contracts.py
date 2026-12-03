@@ -58,6 +58,14 @@ def validate(value):
                 if type(p["source"]) is not str or not 1 <= len(p["source"]) <= 4096:
                     raise ValueError("source")
                 identifier(p["event_id"]); digest(p["payload_digest"])
+            elif value["operation"] in ("version.graph", "run.observation"):
+                from .contracts import PIN, StrictValidator
+                fields = {"pin"} if value["operation"] == "version.graph" else {"pin", "run_id", "expected_run_version"}
+                if type(p) is not dict or set(p) != fields or not StrictValidator(PIN).is_valid(p["pin"]):
+                    raise ValueError("observation")
+                if value["operation"] == "run.observation":
+                    identifier(p["run_id"])
+                    if p["expected_run_version"] is not None: positive(p["expected_run_version"], "run version")
             else:
                 if (value["operation"] != "run.effect-settlement" or type(p) is not dict
                         or set(p) != {"run_id", "expected_run_version"}):
@@ -131,9 +139,20 @@ def schema_bundle():
                      'operation':{'const':'handoff.inspect'},'data':{'oneOf':[
                      obj({**inspected_common,'disposition':{'const':'admitted'},'run_id':ID,'run_version':version,'pin':PIN}),
                      obj({**inspected_common,'disposition':{'const':'not_admitted'}})]}})
+    graph_node = obj({'step_id':ID,'depends_on':{'type':'array','uniqueItems':True,'maxItems':1000,'items':ID}})
+    graph = obj({'schema':{'const':'runtime.execution-graph.v1'},'nodes':{'type':'array','minItems':1,'maxItems':1000,'items':graph_node},
+                 'roots':{'type':'array','uniqueItems':True,'maxItems':1000,'items':ID},'topological_order':{'type':'array','uniqueItems':True,'maxItems':1000,'items':ID}})
+    graph_query = obj({'schema':{'const':QUERY_SCHEMA},'request_id':ID,'operation':{'const':'version.graph'},'expected_store':expected,'payload':obj({'pin':PIN})})
+    observation_query = obj({'schema':{'const':QUERY_SCHEMA},'request_id':ID,'operation':{'const':'run.observation'},'expected_store':expected,
+        'payload':obj({'pin':PIN,'run_id':ID,'expected_run_version':{'oneOf':[version,{'type':'null'}]}})})
+    graph_data = obj({'store':store,'observed_at_ms':version,'pin':PIN,'source_revision':version,'graph':graph,'graph_sha256':HASH})
+    observation_data = obj({'store':store,'observed_at_ms':version,'pin':PIN,'run':obj({'run_id':ID,'version':version,'state':{'enum':['pending','running','blocked','succeeded','failed','cancelled']}}),
+                            'steps':{'type':'array','minItems':1,'maxItems':1000,'items':step}})
+    graph_result = obj({'schema':{'const':'owner.runtime-query-result.v1'},'request_id':ID,'operation':{'const':'version.graph'},'data':graph_data})
+    observation_result = obj({'schema':{'const':'owner.runtime-query-result.v1'},'request_id':ID,'operation':{'const':'run.observation'},'data':observation_data})
     error = obj({'schema':{'const':'owner.runtime-error.v1'},'request_id':{'oneOf':[ID,{'type':'null'}]},
                  'code':{'enum':list(V1_ERRORS)+list(ERROR_CODES)},'detail':TEXT,'retryable':{'type':'boolean'}})
     return {'$schema':'https://json-schema.org/draft/2020-12/schema',
             '$id':'urn:zenith:process-runtime:owner-foundation:v1',
-            '$defs':{'store_query':store_query,'query':{'oneOf':[settlement,inspect]},'command':{'oneOf':[retire,cancel,consume]},'store_info':store_info,
-                     'result':{'oneOf':[result,cancellation_result,consume_result]},'query_result':{'oneOf':[query_result,inspected]},'error':error}}
+            '$defs':{'store_query':store_query,'query':{'oneOf':[settlement,inspect,graph_query,observation_query]},'command':{'oneOf':[retire,cancel,consume]},'store_info':store_info,
+                     'result':{'oneOf':[result,cancellation_result,consume_result]},'query_result':{'oneOf':[query_result,inspected,graph_result,observation_result]},'error':error}}

@@ -711,6 +711,9 @@ class Runtime:
             if query["operation"] == "store.describe":
                 return info
             p = query["payload"]
+            if query["operation"] in ("version.graph", "run.observation"):
+                from .owner_observation import observe
+                return observe(tx, query, info, self.clock())
             if query["operation"] == "handoff.inspect":
                 key = stable_id("inbox-", {"source":p["source"], "event_id":p["event_id"]})
                 admitted, retired = tx.get(K.INBOX, key), tx.retirement(key)

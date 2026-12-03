@@ -45,6 +45,16 @@ class OwnerRuntimeClient(RuntimeClient):
             raise RuntimeClientError("incompatible_version")
         return self._owner_send('queries',query,'query','query_result',evidence)
 
+    def version_graph(self, query, evidence=None):
+        if type(query) is not dict or query.get("operation") != "version.graph":
+            raise RuntimeClientError("incompatible_version")
+        return self._owner_send('queries',query,'query','query_result',evidence)
+
+    def run_observation(self, query, evidence=None):
+        if type(query) is not dict or query.get("operation") != "run.observation":
+            raise RuntimeClientError("incompatible_version")
+        return self._owner_send('queries',query,'query','query_result',evidence)
+
     def _owner_send(self, path, body, kind, response_kind, evidence):
         # Copy the exact reviewed request before either signing or transport.
         body=json.loads(json.dumps(validate_owner_wire(body,kind),allow_nan=False))
@@ -70,6 +80,8 @@ class OwnerRuntimeClient(RuntimeClient):
                 observed=value if response_kind=='store_info' else value['result' if path=='commands' else 'data']['store']
                 if expected is not None and any(observed[k]!=expected[k] for k in expected):
                     raise ValueError('response identity')
+                if body['operation'] in ('version.graph','run.observation'):
+                    validate_observation(value,body)
                 return value
         except error.HTTPError as exc:
             try:
@@ -83,3 +95,25 @@ class OwnerRuntimeClient(RuntimeClient):
             raise RuntimeClientError('transport_unavailable',retryable=True,uncertain=path=='commands') from None
         except (ValueError,UnicodeError,RuntimeClientError):
             raise RuntimeClientError('incompatible_version',uncertain=path=='commands') from None
+
+
+def validate_observation(value, body):
+    """Semantic association validation supplements closed producer-owned schemas."""
+    data,p=value['data'],body['payload']
+    if data['pin'] != p['pin']: raise ValueError('observation pin')
+    if body['operation']=='version.graph':
+        import hashlib
+        graph=data['graph'];nodes=graph['nodes'];ids=[n['step_id'] for n in nodes]
+        if ids!=sorted(set(ids)) or set(graph['topological_order'])!=set(ids): raise ValueError('graph nodes')
+        seen=set();by_id={n['step_id']:n for n in nodes}
+        for key in graph['topological_order']:
+            deps=by_id[key]['depends_on']
+            if deps!=sorted(set(deps)) or not set(deps)<=seen: raise ValueError('graph edge')
+            seen.add(key)
+        if graph['roots']!=sorted(n['step_id'] for n in nodes if not n['depends_on']): raise ValueError('graph roots')
+        raw=json.dumps(graph,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
+        if hashlib.sha256(raw).hexdigest()!=data['graph_sha256']: raise ValueError('graph digest')
+    else:
+        if data['run']['run_id']!=p['run_id'] or p['expected_run_version'] is not None and data['run']['version']!=p['expected_run_version']: raise ValueError('run association')
+        ids=[s['step_id'] for s in data['steps']]
+        if ids!=sorted(set(ids)): raise ValueError('step association')

@@ -1,0 +1,128 @@
+{
+  "provenance": {
+    "kind": "disposable-real-owner-test",
+    "production_native_authority_qualified": false,
+    "note": "Explicit local development verifier in an isolated database; no live data or grants."
+  },
+  "graph": {
+    "query": {
+      "schema": "owner.runtime-query.v1",
+      "request_id": "example-graph",
+      "operation": "version.graph",
+      "expected_store": {
+        "store_id": "8e81a369-63df-4173-b54d-8a52ba4a1cff",
+        "dataset_epoch": "6549da90-c827-4d2e-bf80-55d5813f86e9"
+      },
+      "payload": {
+        "pin": {
+          "process_id": "development-sop",
+          "process_version": "development-v1",
+          "compilation_hash": "95348d05a84aab877c6f7345e44d893e0f8a985a036f6a60ea90dcb32afae708"
+        }
+      }
+    },
+    "result": {
+      "schema": "owner.runtime-query-result.v1",
+      "request_id": "example-graph",
+      "operation": "version.graph",
+      "data": {
+        "store": {
+          "store_id": "8e81a369-63df-4173-b54d-8a52ba4a1cff",
+          "dataset_epoch": "6549da90-c827-4d2e-bf80-55d5813f86e9",
+          "activation_id": "bfa3ab85-e8f9-4abc-8b51-5e8c27a46008"
+        },
+        "observed_at_ms": 1000,
+        "pin": {
+          "compilation_hash": "95348d05a84aab877c6f7345e44d893e0f8a985a036f6a60ea90dcb32afae708",
+          "process_id": "development-sop",
+          "process_version": "development-v1"
+        },
+        "source_revision": 1,
+        "graph": {
+          "schema": "runtime.execution-graph.v1",
+          "nodes": [
+            {
+              "step_id": "a-consumer",
+              "depends_on": [
+                "z-source"
+              ]
+            },
+            {
+              "step_id": "z-source",
+              "depends_on": []
+            }
+          ],
+          "roots": [
+            "z-source"
+          ],
+          "topological_order": [
+            "z-source",
+            "a-consumer"
+          ]
+        },
+        "graph_sha256": "9e545f8146c9d540aafa1b41f2daf350ae9233f589d5210444077ac99116fdf7"
+      }
+    }
+  },
+  "run": {
+    "query": {
+      "schema": "owner.runtime-query.v1",
+      "request_id": "example-run",
+      "operation": "run.observation",
+      "expected_store": {
+        "store_id": "8e81a369-63df-4173-b54d-8a52ba4a1cff",
+        "dataset_epoch": "6549da90-c827-4d2e-bf80-55d5813f86e9"
+      },
+      "payload": {
+        "run_id": "run-1",
+        "expected_run_version": null,
+        "pin": {
+          "process_id": "development-sop",
+          "process_version": "development-v1",
+          "compilation_hash": "95348d05a84aab877c6f7345e44d893e0f8a985a036f6a60ea90dcb32afae708"
+        }
+      }
+    },
+    "result": {
+      "schema": "owner.runtime-query-result.v1",
+      "request_id": "example-run",
+      "operation": "run.observation",
+      "data": {
+        "store": {
+          "store_id": "8e81a369-63df-4173-b54d-8a52ba4a1cff",
+          "dataset_epoch": "6549da90-c827-4d2e-bf80-55d5813f86e9",
+          "activation_id": "bfa3ab85-e8f9-4abc-8b51-5e8c27a46008"
+        },
+        "observed_at_ms": 1000,
+        "pin": {
+          "compilation_hash": "95348d05a84aab877c6f7345e44d893e0f8a985a036f6a60ea90dcb32afae708",
+          "process_id": "development-sop",
+          "process_version": "development-v1"
+        },
+        "run": {
+          "run_id": "run-1",
+          "version": 1,
+          "state": "pending"
+        },
+        "steps": [
+          {
+            "step_id": "a-consumer",
+            "version": 1,
+            "state": "waiting",
+            "attempt_id": null,
+            "attempt_count": 0,
+            "fence": 0
+          },
+          {
+            "step_id": "z-source",
+            "version": 1,
+            "state": "ready",
+            "attempt_id": null,
+            "attempt_count": 0,
+            "fence": 0
+          }
+        ]
+      }
+    }
+  }
+}
