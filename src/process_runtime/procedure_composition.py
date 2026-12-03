@@ -164,7 +164,9 @@ class ReviewedPublication:
             repository, expected_store, namespace, procedure_id, self.source["source_ref"])
         current, _ = repository.source(namespace, procedure_id)
         if current["source_version"] != source["source_version"]:
-            raise ProcedureConfigurationError("The selected Procedure source revision is no longer current")
+            # An earlier review cannot enable fresh publication. The exact
+            # historical source and its committed results are still readable.
+            return None
         qualified = self.frank.qualify_procedure_files(
             source, ref, lambda reference: procedure._read_file(repository, reference))
         return self.frank.ProcedureManifestVerifier(

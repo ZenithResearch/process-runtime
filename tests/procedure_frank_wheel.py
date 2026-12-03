@@ -189,16 +189,6 @@ class InstalledFrankProcedureStartup(_StartupFixture):
             with self.assertRaises(ProcedureConfigurationError):
                 composition.bind(self.owner.store)
 
-    def test_stale_source_pin_cannot_start_the_procedure_routes(self):
-        verifier = self.configure_candidate_catalog()
-        authored = fixture.authored()
-        authored["semantic_content"]["version"] = "authored-v2"
-        self.owner.command("procedure.source.revise", {**authored, "source_ref": self.source_ref})
-        write(self.procedure_config, self.config)
-        composition = load_procedure_composition(self.procedure_config, verifier)
-        with self.assertRaisesRegex(ProcedureConfigurationError, "no longer current"):
-            composition.bind(self.owner.store)
-
     def test_cli_routes_only_after_qualified_existing_source_and_catalog(self):
         self.configure_candidate_catalog()
         write(self.procedure_config, self.config)
@@ -212,7 +202,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
         self.assertIsInstance(procedures.verifier, type(load_receiver_configuration(self.receiver_config)))
         self.assertTrue(type(procedures.manifest_verifier).__module__.endswith(".procedure_manifest"))
 
-    def test_real_frank_callback_reads_owner_files_and_verifies_publication(self):
+    def test_reviewed_publication_remains_recoverable_after_source_revision_and_restart(self):
         verifier = self.configure_candidate_catalog()
         payload = self.owner.prepare_publication(self.source_ref)
         draft = json.loads(fixture.WIRE.read_bytes())
@@ -253,6 +243,29 @@ class InstalledFrankProcedureStartup(_StartupFixture):
         self.assertEqual(result["result"]["binding"]["manifest"], payload["manifest"])
         self.assertEqual(result["result"]["binding"]["manifest_schema_ref"]["sha256"],
                          self.selection["manifest_schema_sha256"])
+
+        authored = fixture.authored()
+        authored["semantic_content"]["version"] = "authored-v2"
+        revised = self.owner.command("procedure.source.revise", {**authored, "source_ref": self.source_ref})["result"]
+        self.owner.store.close()
+        self.owner.reopen()
+        restarted = load_procedure_composition(self.procedure_config, verifier).bind(self.owner.store)
+        self.assertIsNone(restarted.manifest_verifier)
+        self.owner.app = ProcedureApplication(self.owner.store, verifier=self.owner.verifier,
+                                              manifest_verifier=restarted.manifest_verifier, clock=lambda: fixture.NOW)
+        selector = {key: payload[key] for key in ("procedure_id", "source_ref", "pin")}
+        historical = self.owner.read("procedure.source.get", {key: selector[key] for key in ("procedure_id", "source_ref")})
+        self.assertEqual(historical["source"], self.source)
+        self.assertEqual(self.owner.read("procedure.publication.get", selector), result["result"])
+        self.assertEqual(self.owner.app.execute(command, fixture.proof(command)), {**result, "duplicate": True})
+        self.owner.rejected("version_conflict", self.owner.command, "procedure.publish", payload)
+        new_payload = {**payload, "source_ref": revised["source_ref"]}
+        self.owner.rejected("not_ready", self.owner.command, "procedure.publish", new_payload)
+        run = {"run_id": "existing-publication-run", "pin": payload["pin"],
+               "inputs": {"notes": "Reviewed", "manifest": payload["manifest"]}}
+        self.assertEqual(self.owner.runtime_command("run.create", run)["result"]["pin"], payload["pin"])
+        self.owner.verifier.revoked = True
+        self.owner.rejected("forbidden", self.owner.app.execute, command, fixture.proof(command))
 
 
 if __name__ == "__main__":

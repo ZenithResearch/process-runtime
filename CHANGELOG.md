@@ -17,6 +17,7 @@
 - Clean public source baseline — make component implementation inspectable while preserving private history, live state and qualification evidence.
 
 ### Fixed
+- Keep Procedure reads and existing execution available after a reviewed source is superseded — require a current review for fresh publication while preserving exact historical results.
 - Require the exact supported schema during every identified transaction — prevents an older process from continuing after an unsupported storage upgrade and rolls back staged writes.
 - Reconcile effect settlement with immutable intent/state history and retain completed identity-operation results — missing mutable effects, state regressions and lost activation acknowledgements cannot fabricate settlement or strand exact recovery.
 - Check shared reuse against the emitted Runtime class inventory — catches redundant local Artifact, Inbox and Outbox classes.
