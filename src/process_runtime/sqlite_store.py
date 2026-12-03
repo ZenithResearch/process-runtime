@@ -190,16 +190,27 @@ class SQLiteTransaction:
 
 
 class SQLiteStore:
-    def __init__(self, path: str | Path, *, identity_mode="legacy", _identity_admin=False, _initial_ancestry=None):
+    def __init__(self, path: str | Path, *, identity_mode="legacy", expected_existing_store=None,
+                 _identity_admin=False, _initial_ancestry=None):
         if identity_mode not in ("legacy", "required"):
             raise ValueError("Unknown owner identity mode")
         requested = Path(path).absolute()
         existed = requested.exists()
+        existing_only = expected_existing_store is not None
+        if existing_only:
+            if (identity_mode != "required" or _identity_admin or _initial_ancestry is not None
+                    or type(expected_existing_store) is not dict
+                    or set(expected_existing_store) != {"store_id", "dataset_epoch", "activation_id"}
+                    or not all(identity.uuid_text(value) for value in expected_existing_store.values())):
+                raise ValueError("Existing-only opens require an exact admitted owner store")
+            if not existed:
+                raise DomainError("identity_required", "An existing admitted database is required")
         if _initial_ancestry is not None and (existed or identity_mode != "required"):
             raise DomainError("identity_mismatch", "Snapshot ancestry requires a fresh empty descendant")
         if requested.is_symlink():
             raise DomainError("storage_unavailable", "Database path cannot be a symbolic link")
-        requested.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not existing_only:
+            requested.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = requested.parent.resolve() / requested.name
         self._mutex = threading.RLock()
         self._connection = None
@@ -229,6 +240,8 @@ class SQLiteStore:
             except BlockingIOError as exc:
                 raise DomainError("storage_unavailable", "Another runtime writer owns this database") from exc
             database_flags = flags | os.O_CLOEXEC | os.O_NONBLOCK
+            if existing_only:
+                database_flags &= ~os.O_CREAT
             if identity_mode == "required" and not existed and not _identity_admin:
                 database_flags |= os.O_EXCL
             try:
@@ -238,7 +251,17 @@ class SQLiteStore:
             file_stat = os.fstat(self._database_fd)
             if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_nlink != 1 or file_stat.st_uid != os.getuid() or file_stat.st_mode & 0o077:
                 raise DomainError("storage_unavailable", "Database file must be owner-private")
-            self._connection = sqlite3.connect(self.path, timeout=5, isolation_level=None, check_same_thread=False)
+            target = self.path.as_uri() + "?mode=rw" if existing_only else self.path
+            self._connection = sqlite3.connect(target, uri=existing_only, timeout=5, isolation_level=None,
+                                               check_same_thread=False)
+            if existing_only:
+                self._physical_guard()
+                admitted = self._metadata()
+                if admitted is None:
+                    raise DomainError("identity_required", "An existing admitted database is required")
+                if any(admitted[key] != value for key, value in expected_existing_store.items()):
+                    raise DomainError("identity_mismatch", "Existing database differs from its exact requested owner store")
+                identity.guard(self.path, admitted, self.activation_path)
             self._connection.execute("PRAGMA journal_mode=WAL")
             self._connection.execute("PRAGMA synchronous=FULL")
             self._connection.execute("PRAGMA foreign_keys=ON")

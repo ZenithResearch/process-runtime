@@ -65,8 +65,8 @@ Procedure authority verifier. The separate operation and resource scopes are
 bound to each request digest, authenticated subject, exact store and namespace.
 Existing Runtime v1 authority supplies no permission for this channel. A
 production-native issuer/receiver descriptor set and reviewed deployment setup
-remain required for live access. The standard Runtime CLI leaves the new channel
-disabled.
+remain required for live access. The standard Runtime CLI leaves the channel
+disabled unless explicitly configured.
 
 - `GET /v1/procedures` advertises the explicitly configured capability and profile digest.
 - `POST /v1/procedures/commands` accepts closed `procedure.command.v1`
@@ -80,6 +80,47 @@ and returned artifact bytes. History/catalog cursor tokens are scoped to their
 viewer, namespace, store/activation, operation and visible revision. A server
 restart or scope change requires starting a new page. Catalog reads are an
 indexed projection of canonical source revisions.
+
+## Native CLI composition
+
+The optional Runtime flag `--procedure-config` requires
+`--receiver-config` and `--identity-mode required`. It opens only an
+existing, admitted owner dataset. The exact store, epoch and activation must
+match, and physical Procedure storage must already be installed.
+
+The owner-private configuration uses the closed
+`runtime.procedure-configuration.v1` shape with `expected_store` and
+`publication`. A `null` publication selection enables authorized source and
+query commands while publication remains unavailable. This permits first source
+import and reconciliation. A reviewed publication selection has these fields.
+
+| Field | Required value |
+| --- | --- |
+| `source` | Procedure `namespace`, `procedure_id` and exact current `source_ref` |
+| `frank` | Installed `version`, three `package_files` SHA-256 pins, `manifest_schema_sha256` and separately reviewed `manifest_sha256` |
+| `adapters` | An explicit nonempty registry of rows with `adapter_id`, exact `worker` pin, `capabilities`, `roles` and exact `tools`, `skills`, `resources` and `reviews` pins |
+
+Startup checks the selected source projection and every retained attachment
+before enabling the reviewed publication selection.
+Each adapter pin has `id`, `revision` and `sha256`. The package file keys are
+`frank_executor/__init__.py`, `frank_executor/model.py` and
+`frank_executor/procedure_manifest.py`. Startup checks the selected files
+against the installed `frank-executor` distribution before importing its fixed
+verifier and checks the manifest schema pin after import. Frank depends on
+Runtime. Deployments explicitly install the qualified Frank wheel alongside
+Runtime and pin the full artifacts in their package review.
+
+Procedure capabilities v1 advertises the complete command and query catalog,
+so startup requires all ten native opcode mappings and matching public
+receiver descriptors. Subject permissions remain individually scoped.
+The current released native receiver has no Procedure operation mappings.
+CLI startup therefore rejects the optional channel before opening storage
+until the coupled native issuer, verifier and receiver policy are qualified.
+
+With the reviewed Frank wheel installed in a disposable environment, run
+`PYTHONPATH=src:tests python -m unittest procedure_frank_wheel` to verify the
+selected package pins and publish a synthetic Procedure through the real
+manifest callback. The general Runtime test suite has no Frank wheel dependency.
 
 ## Publication and recovery
 
