@@ -4,15 +4,21 @@ Run this module with the selected Frank distribution in a disposable environment
 It is independent of the Runtime suite's optional native-helper tests.
 """
 from importlib import metadata
+from importlib.machinery import SourceFileLoader
+import builtins
 import json
+from pathlib import Path
+import py_compile
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
 from process_runtime.__main__ import main
+from process_runtime import procedure_composition as composition
 from process_runtime.compiler import compile_draft
 from process_runtime.domain import DomainError, Snapshot, sha256
 from process_runtime.procedure_composition import (
-    CONFIG_SCHEMA, FRANK_DISTRIBUTION, FRANK_FILES, ProcedureConfigurationError, _load_frank,
+    CONFIG_SCHEMA, FRANK_DISTRIBUTION, FRANK_FILES, FRANK_PACKAGE, ProcedureConfigurationError, _load_frank,
     load_procedure_composition,
 )
 from process_runtime.procedure_profile import MANIFEST
@@ -55,7 +61,10 @@ class InstalledFrankProcedureStartup(_StartupFixture):
         self.config = {"schema": CONFIG_SCHEMA, "expected_store": self.owner.identity, "publication": self.publication}
 
     def test_installed_frank_requires_exact_modules_version_and_schema(self):
-        self.assertEqual(_load_frank(self.selection).__name__, "frank_executor.procedure_manifest")
+        frank = _load_frank(self.selection)
+        self.assertTrue(frank.__name__.endswith(".procedure_manifest"))
+        self.assertEqual(frank.__file__,
+                         str(metadata.distribution(FRANK_DISTRIBUTION).locate_file(FRANK_FILES[FRANK_PACKAGE + ".procedure_manifest"])))
         for field, bad in (
             ("version", "9.9.9"),
             ("manifest_schema_sha256", "f" * 64),
@@ -69,6 +78,102 @@ class InstalledFrankProcedureStartup(_StartupFixture):
             with self.assertRaisesRegex(ProcedureConfigurationError, "Frank Procedure verifier is unavailable"):
                 _load_frank(self.selection)
         self.assertIs(metadata.distribution, loaded)
+
+    def copy_pinned_package(self):
+        installed = metadata.distribution(FRANK_DISTRIBUTION)
+        selected = self.root / "qualified"
+        for relative in FRANK_FILES.values():
+            path = selected / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(installed.locate_file(relative).read_bytes())
+            path.chmod(0o600)
+        copy = Mock(version=installed.version, files=installed.files, locate_file=selected.joinpath)
+        return selected, copy
+
+    def test_executes_source_with_normal_pyc_and_preloaded_package_present(self):
+        import frank_executor.model as normal_model
+        import frank_executor.procedure_manifest as normal_manifest
+
+        selected, installed = self.copy_pinned_package()
+        for relative in FRANK_FILES.values():
+            self.assertTrue(Path(py_compile.compile(str(selected / relative), doraise=True)).is_file())
+        old_loader = SourceFileLoader.get_code
+
+        def no_cache_loader(loader, fullname):
+            if fullname in FRANK_FILES or fullname.startswith("_process_runtime_frank_"):
+                raise AssertionError("Qualified Frank source must bypass normal module caching")
+            return old_loader(loader, fullname)
+
+        before = set(sys.modules)
+        with (
+            patch.object(composition.metadata, "distribution", return_value=installed),
+            patch.object(sys, "path", [str(selected), *sys.path]),
+            patch.object(SourceFileLoader, "get_code", no_cache_loader),
+        ):
+            qualified = _load_frank(self.selection)
+        self.assertIsNot(qualified, normal_manifest)
+        self.assertIsNot(qualified.Rejected, normal_model.Rejected)
+        self.assertEqual(qualified.procedure_manifest_schema(), normal_manifest.procedure_manifest_schema())
+        self.assertIs(sys.modules[normal_manifest.__name__], normal_manifest)
+        self.assertFalse(any(name.startswith("_process_runtime_frank_") for name in sys.modules.keys() - before))
+
+    def test_rejects_normal_import_resolution_to_a_different_package(self):
+        selected, installed = self.copy_pinned_package()
+        # Selection still witnesses the exact copy, while normal imports would
+        # now resolve to the independently installed original package.
+        self.assertNotIn(str(selected), sys.path)
+        with patch.object(composition.metadata, "distribution", return_value=installed):
+            with self.assertRaisesRegex(ProcedureConfigurationError, "modules differ from the installed selection"):
+                _load_frank(self.selection)
+
+    def test_rejects_named_file_replacement_during_capture(self):
+        selected, installed = self.copy_pinned_package()
+        original = selected / FRANK_FILES[FRANK_PACKAGE]
+        replacement = original.with_name("replacement.py")
+        replacement.write_bytes(original.read_bytes() + b"\n# harmless changed source\n")
+
+        def replaced_before_lstat(path):
+            if path == original:
+                replacement.replace(original)
+            return real_lstat(path)
+
+        real_lstat = Path.lstat
+        with (
+            patch.object(composition.metadata, "distribution", return_value=installed),
+            patch.object(sys, "path", [str(selected), *sys.path]),
+            patch.object(Path, "lstat", replaced_before_lstat),
+        ):
+            with self.assertRaisesRegex(ProcedureConfigurationError, "source changed during inspection"):
+                _load_frank(self.selection)
+
+    def test_compile_consumes_captured_bytes_after_source_replacement(self):
+        selected, installed = self.copy_pinned_package()
+        captures = {str(selected / name): (selected / name).read_bytes() for name in FRANK_FILES.values()}
+        original = selected / FRANK_FILES[FRANK_PACKAGE + ".procedure_manifest"]
+        old_execute, old_compile = composition._execute_frank_sources, builtins.compile
+        compiled = {}
+
+        def change_path_after_capture(sources):
+            replacement = original.with_name("replacement.py")
+            replacement.write_bytes(original.read_bytes() + b"\n# harmless changed source\n")
+            replacement.replace(original)
+            return old_execute(sources)
+
+        def record_compile(raw, path, *args, **kwargs):
+            if path in captures:
+                compiled[path] = raw
+            return old_compile(raw, path, *args, **kwargs)
+
+        with (
+            patch.object(composition.metadata, "distribution", return_value=installed),
+            patch.object(sys, "path", [str(selected), *sys.path]),
+            patch.object(composition, "_execute_frank_sources", side_effect=change_path_after_capture),
+            patch.object(builtins, "compile", side_effect=record_compile),
+        ):
+            qualified = _load_frank(self.selection)
+        self.assertEqual(compiled, captures)
+        self.assertNotEqual(original.read_bytes(), captures[str(original)])
+        self.assertEqual(Snapshot.of(qualified.procedure_manifest_schema()).digest, self.selection["manifest_schema_sha256"])
 
     def test_owner_config_is_closed_and_denies_wrong_store_and_source(self):
         verifier = self.configure_candidate_catalog()
@@ -105,7 +210,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
         server.server_close.assert_called_once_with()
         procedures = factory.call_args.kwargs["procedures"]
         self.assertIsInstance(procedures.verifier, type(load_receiver_configuration(self.receiver_config)))
-        self.assertEqual(type(procedures.manifest_verifier).__module__, "frank_executor.procedure_manifest")
+        self.assertTrue(type(procedures.manifest_verifier).__module__.endswith(".procedure_manifest"))
 
     def test_real_frank_callback_reads_owner_files_and_verifies_publication(self):
         verifier = self.configure_candidate_catalog()

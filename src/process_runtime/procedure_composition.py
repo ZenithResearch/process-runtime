@@ -1,11 +1,13 @@
 """Explicit owner-selected startup for the native Procedure channel."""
 from dataclasses import dataclass
-from importlib import import_module, metadata, util
+from importlib import metadata, util
 from importlib.machinery import PathFinder, SourceFileLoader
 import hashlib
 import os
 from pathlib import Path
 import stat
+import sys
+import uuid
 
 from process_runtime_client.client import RuntimeClientError
 from process_runtime_client.procedure_contract import validate_wire
@@ -17,6 +19,7 @@ from .receiver_config import ConfiguredReceiverVerifier, PinnedReceiverHelper, _
 
 CONFIG_SCHEMA = "runtime.procedure-configuration.v1"
 MAX_CONFIG_BYTES = 262144
+MAX_MODULE_BYTES = 1024 * 1024
 FRANK_DISTRIBUTION = "frank-executor"
 FRANK_PACKAGE = "frank_executor"
 FRANK_FILES = {
@@ -50,41 +53,75 @@ def _check_spec(spec, expected):
         raise ProcedureConfigurationError("Frank executable modules differ from the installed selection")
 
 
+def _file_witness(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _capture_frank_source(source, sha256):
+    """Read and witness the exact bytes that will be compiled."""
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as held:
+        before = os.fstat(held.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid not in (0, os.getuid())
+                or before.st_mode & 0o022 or not 0 < before.st_size <= MAX_MODULE_BYTES):
+            raise ProcedureConfigurationError("Frank verifier module is invalid")
+        path = source.resolve(strict=True)
+        raw = held.read(MAX_MODULE_BYTES + 1)
+        if (len(raw) != before.st_size or _file_witness(os.fstat(held.fileno())) != _file_witness(before)
+                or _file_witness(source.lstat()) != _file_witness(before)
+                or _file_witness(path.lstat()) != _file_witness(before)):
+            raise ProcedureConfigurationError("Frank verifier source changed during inspection")
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise ProcedureConfigurationError("Frank module bytes differ from the owner pin")
+    return path, raw
+
+
+def _execute_frank_sources(sources):
+    """Compose the fixed Frank relative imports from the approved source snapshot."""
+    namespace = "_process_runtime_frank_" + uuid.uuid4().hex
+    loaded = {}
+    try:
+        for original, (path, raw) in sources.items():
+            name = namespace + original.removeprefix(FRANK_PACKAGE)
+            if name in sys.modules:
+                raise ProcedureConfigurationError("Frank verifier composition namespace is already occupied")
+            spec = util.spec_from_loader(name, loader=None, origin=str(path), is_package=name == namespace)
+            module = util.module_from_spec(spec)
+            module.__file__ = str(path)
+            # The private package has an empty import path. Only these captured
+            # modules can satisfy its relative imports, including .model.
+            sys.modules[name] = loaded[name] = module
+            exec(compile(raw, str(path), "exec", dont_inherit=True), module.__dict__)
+        return loaded[namespace + ".procedure_manifest"]
+    finally:
+        for name in reversed(loaded):
+            if sys.modules.get(name) is loaded[name]:
+                del sys.modules[name]
+
+
 def _load_frank(selection):
-    """Verify the fixed optional package before importing its approved modules."""
+    """Verify the fixed optional package and execute only its captured source."""
     try:
         installed = metadata.distribution(FRANK_DISTRIBUTION)
         if installed.version != selection["version"]:
             raise ProcedureConfigurationError("Frank installed version differs from the owner pin")
         members = {str(path) for path in installed.files or ()}
-        paths = {}
+        sources = {}
         for module, relative in FRANK_FILES.items():
             if relative not in members:
                 raise ProcedureConfigurationError("Frank verifier is missing from the installed package")
-            source = Path(installed.locate_file(relative))
-            info = source.lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
-                    or info.st_mode & 0o022 or not 0 < info.st_size <= 1024 * 1024):
-                raise ProcedureConfigurationError("Frank verifier module is invalid")
-            path = source.resolve(strict=True)
-            with path.open("rb") as module_source:
-                actual = hashlib.sha256(module_source.read(1024 * 1024 + 1)).hexdigest()
-            if actual != selection["package_files"][relative]:
-                raise ProcedureConfigurationError("Frank module bytes differ from the owner pin")
-            paths[module] = path
-        package = util.find_spec(FRANK_PACKAGE)
-        _check_spec(package, paths[FRANK_PACKAGE])
+            sources[module] = _capture_frank_source(Path(installed.locate_file(relative)),
+                                                    selection["package_files"][relative])
+        package = PathFinder.find_spec(FRANK_PACKAGE)
+        _check_spec(package, sources[FRANK_PACKAGE][0])
         for module in FRANK_FILES.keys() - {FRANK_PACKAGE}:
-            _check_spec(PathFinder.find_spec(module, package.submodule_search_locations), paths[module])
-        frank = import_module(FRANK_PACKAGE + ".procedure_manifest")
-        if Path(frank.__file__).resolve(strict=True) != paths[frank.__name__]:
-            raise ProcedureConfigurationError("Frank verifier import differs from the owner selection")
+            _check_spec(PathFinder.find_spec(module, package.submodule_search_locations), sources[module][0])
+        frank = _execute_frank_sources(sources)
         if Snapshot.of(frank.procedure_manifest_schema()).digest != selection["manifest_schema_sha256"]:
             raise ProcedureConfigurationError("Frank manifest schema differs from the owner pin")
         return frank
     except ProcedureConfigurationError:
         raise
-    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as error:
+    except (ImportError, AttributeError, OSError, RuntimeError, SyntaxError, TypeError, ValueError) as error:
         raise ProcedureConfigurationError("Frank Procedure verifier is unavailable") from error
 
 

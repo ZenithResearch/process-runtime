@@ -105,8 +105,10 @@ before enabling the reviewed publication selection.
 Each adapter pin has `id`, `revision` and `sha256`. The package file keys are
 `frank_executor/__init__.py`, `frank_executor/model.py` and
 `frank_executor/procedure_manifest.py`. Startup checks the selected files
-against the installed `frank-executor` distribution before importing its fixed
-verifier and checks the manifest schema pin after import. Frank depends on
+against the installed `frank-executor` distribution. It compiles those
+captured source bytes in a private package and checks the resulting manifest
+schema pin. The fixed verifier loads independently of installed bytecode
+caches and modules already present under the normal Frank package name. Frank depends on
 Runtime. Deployments explicitly install the qualified Frank wheel alongside
 Runtime and pin the full artifacts in their package review.
 
