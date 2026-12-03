@@ -53,6 +53,24 @@ def expect(record, version):
         raise DomainError("version_conflict", "The supplied version is no longer current")
 
 
+def prepare_publication(tx, *, process_id, expected_version, draft_revision, version_id, now):
+    source = load(tx, K.PROCESS_DEFINITION, process_id)
+    expect(source, expected_version)
+    raw = source.value.value
+    definition = ProcessDefinition(process_id, raw["revision"], Snapshot.of(raw["draft"]), Snapshot.of(raw["provenance"]))
+    version = publish(definition, expected_revision=draft_revision, version_id=version_id,
+                      ordinal=raw["last_ordinal"] + 1, published_at_ms=now)
+    data = {"pin": asdict(ProcessPin.of(version)), "ordinal": version.ordinal,
+            "source_revision": version.source_revision, "published_at_ms": now,
+            "compiled": version.compiled.snapshot.value, "source_draft": raw["draft"], "provenance": raw["provenance"]}
+    return source, data
+
+
+def commit_publication(tx, source, data):
+    insert(tx, K.PROCESS_VERSION, data["pin"]["process_version"], data)
+    return update(tx, source, last_ordinal=data["ordinal"], active_version=data["pin"]).version
+
+
 def records(tx, kind):
     after = None
     while True:
@@ -192,18 +210,9 @@ class Runtime:
                                 draft=p["draft"], provenance=p["provenance"])
             return record.value.value, record.version, "process.draft_updated"
         if op == "process.publish":
-            source = load(tx, K.PROCESS_DEFINITION, p["process_id"])
-            expect(source, expected)
-            raw = source.value.value
-            definition = ProcessDefinition(p["process_id"], raw["revision"], Snapshot.of(raw["draft"]), Snapshot.of(raw["provenance"]))
-            version = publish(definition, expected_revision=p["draft_revision"], version_id=p["version_id"],
-                              ordinal=raw["last_ordinal"] + 1, published_at_ms=now)
-            data = {"pin": asdict(ProcessPin.of(version)), "ordinal": version.ordinal,
-                    "source_revision": version.source_revision, "published_at_ms": now,
-                    "compiled": version.compiled.snapshot.value, "source_draft": raw["draft"], "provenance": raw["provenance"]}
-            insert(tx, K.PROCESS_VERSION, version.version_id, data)
-            updated = update(tx, source, last_ordinal=version.ordinal, active_version=data["pin"])
-            return data, updated.version, "process.published"
+            source, data = prepare_publication(tx, process_id=p["process_id"], expected_version=expected,
+                                               draft_revision=p["draft_revision"], version_id=p["version_id"], now=now)
+            return data, commit_publication(tx, source, data), "process.published"
         if op == "run.create":
             if expected is not None:
                 raise DomainError("version_conflict", "New runs require an empty precondition")
@@ -290,6 +299,12 @@ class Runtime:
         compiled = self._version(tx, pin)["compiled"]
         values = validate_values(inputs, compiled["inputs"])
         self._artifacts(tx, values.value, compiled["inputs"])
+        repository = tx.procedure_repository() if hasattr(tx, "procedure_repository") else None
+        publication = repository.publication(pin["process_version"]) if repository else None
+        if publication is not None:
+            binding, _ = publication
+            if binding["pin"] != pin or values.value.get(binding["manifest_input"]) != binding["manifest"]:
+                raise DomainError("incompatible_version", "Run input differs from the exact published procedure manifest")
         record = insert(tx, K.PROCESS_RUN, run_id, {"run_id": run_id, "pin": pin, "inputs": values.value,
                          "state": "pending", "source_ref": source_ref, "created_at_ms": now})
         for step in compiled["steps"]:

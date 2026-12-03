@@ -1,0 +1,14 @@
+{
+  "@context": {
+    "dcterms": "http://purl.org/dc/terms/",
+    "prov": "http://www.w3.org/ns/prov#",
+    "pr": "https://zenith-research.ca/process-runtime/procedure/v1#",
+    "zn": "https://zenith-research.ca/ontology/terms/"
+  },
+  "@id": "https://zenith-research.ca/process-runtime/procedure/v1#profile",
+  "@type": "dcterms:Standard",
+  "dcterms:references": [
+    {"@id": "https://zenith-research.ca/ontology/normalized/v0.1.0/schemas/request.schema.json#/$defs/SOPContent"},
+    {"@id": "https://zenith-research.ca/ontology/terms/Artifact"}
+  ]
+}

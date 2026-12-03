@@ -4,6 +4,8 @@
 
 ### Added
 
+- Add an explicitly enabled Procedure owner and separate validated client — retain original source, immutable JSON-LD revisions and exact executable/manifest bindings through restart, backup and lost acknowledgements.
+
 - Add separately authorized dataset-bound graph and Run observation reads — expose exact pinned topology and canonical step status without proxying input/output values or substituting the active process version.
 - Add an authenticated exact-content handoff observation read — reconciles original legacy admissions without rewriting receipts or misrepresenting absence as retirement.
 - Add expected-store-bound owner handoff admission and cancellation — prevents equal run/process identifiers at a substituted Runtime dataset from receiving guarded Service mutations after a stale identity read.

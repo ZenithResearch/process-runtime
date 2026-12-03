@@ -17,6 +17,7 @@ import uuid
 from .domain import DomainError, Snapshot, digest, identifier, positive, sha256
 from .ports import Record, RecordKind, RequestResult
 from . import store_identity as identity
+from . import procedure_sqlite as procedures
 
 IMMUTABLE = frozenset((RecordKind.PROCESS_VERSION, RecordKind.OUTPUT_COMMIT,
                        RecordKind.ARTIFACT, RecordKind.RECEIPT, RecordKind.INBOX))
@@ -45,6 +46,16 @@ for table in ("owner_metadata", "handoff_retirement", "owner_identity_result", "
     for action in ("UPDATE", "DELETE"):
         FOUNDATION_STATEMENTS.append(f"CREATE TRIGGER immutable_{table}_{action.lower()} BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'immutable_record'); END")
 FOUNDATION_CHECKSUM = sha256("\n".join(FOUNDATION_STATEMENTS).encode())
+SUPPORTED_VERSIONS = (SCHEMA_VERSION, FOUNDATION_VERSION, procedures.PROCEDURE_VERSION)
+
+
+def migration_history(version):
+    history = [(SCHEMA_VERSION, SCHEMA_CHECKSUM)]
+    if version >= FOUNDATION_VERSION:
+        history.append((FOUNDATION_VERSION, FOUNDATION_CHECKSUM))
+    if version >= procedures.PROCEDURE_VERSION:
+        history.append((procedures.PROCEDURE_VERSION, procedures.CHECKSUM))
+    return history
 
 
 def _snapshot(body: str, expected_hash: str) -> Snapshot:
@@ -108,6 +119,12 @@ class SQLiteTransaction:
         if len(rows) > 10000:
             raise DomainError("not_ready", "Complete run journal exceeds this bounded reader")
         return tuple(_snapshot(*row) for row in rows)
+
+    def procedure_repository(self):
+        db = self._db()
+        if db.execute("PRAGMA user_version").fetchone()[0] < procedures.PROCEDURE_VERSION:
+            return None
+        return procedures.ProcedureRepository(self._db)
 
     def get(self, kind: RecordKind, record_id: str) -> Record | None:
         kind = RecordKind(kind)
@@ -186,6 +203,7 @@ class SQLiteStore:
         self._identity_seen = False
         self._identity_initialized = False
         self._expected_metadata = None
+        self._expected_schema_version = None
         self._initial_ancestry = _initial_ancestry
         self.activation_path = Path(str(self.path) + ".activation.json")
         self.journal_path = Path(str(self.path) + ".identity-journal.json")
@@ -227,6 +245,7 @@ class SQLiteStore:
                 self._apply_identity(self._identity_plan("initialize"))
                 self._identity_seen = True
             self._expected_metadata = self._metadata()
+            self._expected_schema_version = self._db().execute("PRAGMA user_version").fetchone()[0]
             self._identity_initialized = True
             self.check_integrity()
         except BaseException:
@@ -241,7 +260,7 @@ class SQLiteStore:
     def _migrate(self):
         db = self._db()
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, SCHEMA_VERSION, FOUNDATION_VERSION):
+        if version not in (0, *SUPPORTED_VERSIONS):
             raise DomainError("incompatible_version", "Database schema is not supported")
         if version == 0:
             db.execute("BEGIN IMMEDIATE")
@@ -255,11 +274,9 @@ class SQLiteStore:
                 db.execute("ROLLBACK")
                 raise
         journal = db.execute("SELECT version,checksum FROM migration_journal ORDER BY version").fetchall()
-        expected = [(SCHEMA_VERSION, SCHEMA_CHECKSUM)]
-        if version == FOUNDATION_VERSION:
-            expected.append((FOUNDATION_VERSION, FOUNDATION_CHECKSUM))
-        if journal != expected:
+        if journal != migration_history(version):
             raise DomainError("incompatible_version", "Migration history does not match this runtime")
+        procedures.verify_extension(db)
 
     def _physical_guard(self):
         named, opened = self.path.lstat(), os.fstat(self._database_fd)
@@ -270,7 +287,7 @@ class SQLiteStore:
     def _metadata(self):
         db = self._db()
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (SCHEMA_VERSION, FOUNDATION_VERSION):
+        if version not in SUPPORTED_VERSIONS:
             raise DomainError("incompatible_version", "Database schema changed after opening")
         if version < FOUNDATION_VERSION:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_metadata'").fetchone():
@@ -283,8 +300,9 @@ class SQLiteStore:
 
     def _guard(self):
         self._physical_guard()
-        if self._identity_seen and self._db().execute("PRAGMA user_version").fetchone()[0] != FOUNDATION_VERSION:
-            raise DomainError("incompatible_version", "Identified store requires its exact supported schema version")
+        if (self._identity_seen and self._expected_schema_version is not None and not self._identity_admin
+                and self._db().execute("PRAGMA user_version").fetchone()[0] != self._expected_schema_version):
+            raise DomainError("incompatible_version", "Identified store requires its admitted schema version")
         value = self._metadata()
         if self._identity_seen and value is None:
             raise DomainError("identity_mismatch", "Admitted owner metadata disappeared")
@@ -523,6 +541,39 @@ class SQLiteStore:
             finally:
                 target.close()
 
+    def install_procedures(self, *, expected_store):
+        """Explicit local owner operation. Legacy readers fail closed after migration."""
+        with self._mutex:
+            self._usable()
+            metadata = self._metadata()
+            if metadata is None:
+                raise DomainError("identity_required", "Procedure installation requires an identified store")
+            if expected_store != {k: metadata[k] for k in ("store_id", "dataset_epoch", "activation_id")}:
+                raise DomainError("identity_mismatch", "Procedure installation target changed")
+            db = self._db()
+            if self._transaction_active:
+                raise DomainError("storage_unavailable", "Procedure installation requires an idle writer")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            procedures.verify_extension(db)
+            if version == procedures.PROCEDURE_VERSION:
+                return
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self._usable()
+                for statement in procedures.STATEMENTS:
+                    db.execute(statement)
+                db.execute("INSERT INTO migration_journal VALUES (?,?)", (procedures.PROCEDURE_VERSION, procedures.CHECKSUM))
+                db.execute(f"PRAGMA user_version={procedures.PROCEDURE_VERSION}")
+                procedures.verify_extension(db)
+                self._physical_guard()
+                identity.guard(self.path, metadata, self.activation_path)
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            self._expected_schema_version = procedures.PROCEDURE_VERSION
+
     @contextmanager
     def transaction(self):
         with self._mutex:
@@ -567,11 +618,10 @@ class SQLiteStore:
         with self._mutex:
             self._usable()
             journal = self._db().execute("SELECT version,checksum FROM migration_journal ORDER BY version").fetchall()
-            expected = [(SCHEMA_VERSION, SCHEMA_CHECKSUM)]
-            if self._metadata() is not None:
-                expected.append((FOUNDATION_VERSION, FOUNDATION_CHECKSUM))
-            if journal != expected:
+            version = self._db().execute("PRAGMA user_version").fetchone()[0]
+            if journal != migration_history(version):
                 raise DomainError("storage_unavailable", "Storage migration state is unavailable")
+            procedures.verify_extension(self._db())
 
     def check_integrity(self) -> None:
         with self._mutex:
@@ -586,10 +636,11 @@ class SQLiteStore:
             for table, fields in (("events", "body,body_hash"), ("request_results", "response,response_hash")):
                 for row in db.execute(f"SELECT {fields} FROM {table}"):
                     _snapshot(*row)
-            if db.execute("PRAGMA user_version").fetchone()[0] == FOUNDATION_VERSION:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= FOUNDATION_VERSION:
                 for table in ("owner_metadata", "handoff_retirement", "owner_identity_result", "owner_ancestry"):
                     for row in db.execute(f"SELECT body,body_hash FROM {table}"):
                         _snapshot(*row)
+            procedures.verify_extension(db)
 
     def close(self):
         with self._mutex:
