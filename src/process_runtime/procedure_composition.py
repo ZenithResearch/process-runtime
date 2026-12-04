@@ -28,6 +28,10 @@ FRANK_FILES = {
     FRANK_PACKAGE + ".model": "frank_executor/model.py",
     FRANK_PACKAGE + ".procedure_manifest": "frank_executor/procedure_manifest.py",
 }
+FRANK_ASSEMBLER_FILES = {
+    FRANK_PACKAGE + ".case_proposal": "frank_executor/case_proposal.py",
+    FRANK_PACKAGE + ".reviewed_case_proposal": "frank_executor/reviewed_case_proposal.py",
+}
 PIN_GROUPS = ("tools", "skills", "resources", "reviews")
 
 
@@ -93,7 +97,7 @@ def _execute_frank_sources(sources):
             # modules can satisfy its relative imports, including .model.
             sys.modules[name] = loaded[name] = module
             exec(compile(raw, str(path), "exec", dont_inherit=True), module.__dict__)
-        return loaded[namespace + ".procedure_manifest"]
+        return {original: loaded[namespace + original.removeprefix(FRANK_PACKAGE)] for original in sources}
     finally:
         for name in reversed(loaded):
             if sys.modules.get(name) is loaded[name]:
@@ -101,6 +105,10 @@ def _execute_frank_sources(sources):
 
 
 def _load_frank(selection):
+    return _load_frank_modules(selection, {})[FRANK_PACKAGE + ".procedure_manifest"]
+
+
+def _load_frank_modules(selection, assembler_file_pins):
     """Verify the fixed optional package and execute only its captured source."""
     try:
         installed = metadata.distribution(FRANK_DISTRIBUTION)
@@ -108,19 +116,21 @@ def _load_frank(selection):
             raise ProcedureConfigurationError("Frank installed version differs from the owner pin")
         members = {str(path) for path in installed.files or ()}
         sources = {}
-        for module, relative in FRANK_FILES.items():
+        files = {**FRANK_FILES, **(FRANK_ASSEMBLER_FILES if assembler_file_pins else {})}
+        pins = {**selection["package_files"], **assembler_file_pins}
+        for module, relative in files.items():
             if relative not in members:
                 raise ProcedureConfigurationError("Frank verifier is missing from the installed package")
-            sources[module] = _capture_frank_source(Path(installed.locate_file(relative)),
-                                                    selection["package_files"][relative])
+            sources[module] = _capture_frank_source(Path(installed.locate_file(relative)), pins[relative])
         package = PathFinder.find_spec(FRANK_PACKAGE)
         _check_spec(package, sources[FRANK_PACKAGE][0])
-        for module in FRANK_FILES.keys() - {FRANK_PACKAGE}:
+        for module in files.keys() - {FRANK_PACKAGE}:
             _check_spec(PathFinder.find_spec(module, package.submodule_search_locations), sources[module][0])
-        frank = _execute_frank_sources(sources)
+        modules = _execute_frank_sources(sources)
+        frank = modules[FRANK_PACKAGE + ".procedure_manifest"]
         if Snapshot.of(frank.procedure_manifest_schema()).digest != selection["manifest_schema_sha256"]:
             raise ProcedureConfigurationError("Frank manifest schema differs from the owner pin")
-        return frank
+        return modules
     except ProcedureConfigurationError:
         raise
     except (ImportError, AttributeError, OSError, RuntimeError, SyntaxError, TypeError, ValueError) as error:
@@ -214,7 +224,7 @@ class ProcedureComposition:
             raise ProcedureConfigurationError("The selected Procedure source files or store are unavailable") from error
 
 
-def _reviewed_publication(value, expected_store):
+def _publication_selection(value, expected_store):
     selection = _closed(value, ("source", "frank", "adapters"))
     source = _closed(selection["source"], ("namespace", "procedure_id", "source_ref"))
     validate_wire({"schema": "procedure.query.v1", "operation": "procedure.source.get",
@@ -229,9 +239,28 @@ def _reviewed_publication(value, expected_store):
         digest(frank_pin[name])
     for item in _closed(frank_pin["package_files"], FRANK_FILES.values()).values():
         digest(item)
-    frank = _load_frank(frank_pin)
-    return ReviewedPublication(source, frank, frank_pin["manifest_sha256"],
+    return selection
+
+
+def _publication_from_selection(selection, frank):
+    return ReviewedPublication(selection["source"], frank, selection["frank"]["manifest_sha256"],
                                _adapter_registry(selection["adapters"], frank), Snapshot.of(selection).digest)
+
+
+def _reviewed_publication(value, expected_store):
+    selection = _publication_selection(value, expected_store)
+    return _publication_from_selection(selection, _load_frank(selection["frank"]))
+
+
+def _reviewed_case_publication(value, expected_store, assembler_file_pins):
+    """Load the exact reviewed assembler and manifest verifier as one private Frank package."""
+    selection = _publication_selection(value, expected_store)
+    assembler_pins = _closed(assembler_file_pins, FRANK_ASSEMBLER_FILES.values())
+    for item in assembler_pins.values():
+        digest(item)
+    modules = _load_frank_modules(selection["frank"], assembler_pins)
+    publication = _publication_from_selection(selection, modules[FRANK_PACKAGE + ".procedure_manifest"])
+    return publication, modules[FRANK_PACKAGE + ".reviewed_case_proposal"]
 
 
 def load_procedure_composition(path, verifier):

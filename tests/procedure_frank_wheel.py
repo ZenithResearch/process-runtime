@@ -5,6 +5,7 @@ It is independent of the Runtime suite's optional native-helper tests.
 """
 from importlib import metadata
 from importlib.machinery import SourceFileLoader
+from importlib.util import find_spec
 import builtins
 import json
 from pathlib import Path
@@ -59,6 +60,26 @@ class InstalledFrankProcedureStartup(_StartupFixture):
                           "tools": [], "skills": [], "resources": [self.resource], "reviews": []}],
         }
         self.config = {"schema": CONFIG_SCHEMA, "expected_store": self.owner.identity, "publication": self.publication}
+
+    def test_reviewed_case_assembler_shares_the_exact_private_manifest_class(self):
+        distribution = metadata.distribution(FRANK_DISTRIBUTION)
+        assembler_files = set(composition.FRANK_ASSEMBLER_FILES.values())
+        if find_spec("service_management") is None or not assembler_files <= set(map(str, distribution.files or ())):
+            self.skipTest("Install the reviewed Frank assembler and Service wheel for Case composition")
+        pins = {name: sha256(distribution.locate_file(name).read_bytes()) for name in assembler_files}
+        legacy = composition._reviewed_publication(self.publication, self.owner.identity)
+        selected, assembler = composition._reviewed_case_publication(self.publication, self.owner.identity, pins)
+        self.assertEqual(legacy.review_sha256, selected.review_sha256)
+        self.assertIsNot(legacy.frank.ProcedureManifestVerifier, selected.frank.ProcedureManifestVerifier)
+        self.assertIs(assembler.assemble_case_proposal.__globals__["ProcedureManifestVerifier"],
+                      selected.frank.ProcedureManifestVerifier)
+        self.assertNotIn(selected.frank.__name__, sys.modules)
+        self.assertNotIn(assembler.__name__, sys.modules)
+        for name in pins:
+            with self.subTest(name=name), self.assertRaises(ProcedureConfigurationError):
+                composition._reviewed_case_publication(self.publication, self.owner.identity, {**pins, name: "0" * 64})
+        with self.assertRaises(ValueError):
+            composition._reviewed_case_publication(self.publication, self.owner.identity, {})
 
     def test_installed_frank_requires_exact_modules_version_and_schema(self):
         frank = _load_frank(self.selection)
