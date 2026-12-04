@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import stat
 
-from .authority import (NativeSecSHelper, ALL_OPCODES, OwnerRuntimeStore, PermissionRule, ReceiverPolicy,
+from .authority import (NativeSecSHelper, NATIVE_OPERATIONS, OwnerRuntimeStore, PermissionRule, ReceiverPolicy,
                         SecSExecutionAuthorityVerifier, VerifierKey, _object, operation_name)
 from .domain import DomainError, digest
 
@@ -132,17 +132,22 @@ class FileReceiverPolicy:
             if len({key.key_id for key in keys}) != len(keys):
                 raise ReceiverConfigurationError("Verifier key identities must be unique")
             descriptors = []
-            for item in _array(value["descriptors"], len(ALL_OPCODES)):
+            for item in _array(value["descriptors"], len(NATIVE_OPERATIONS)):
                 _closed(item, ("operation", "fingerprint", "handler_id"))
                 descriptors.append((item["operation"], item["fingerprint"], item["handler_id"]))
             rules = []
             for item in _array(value["permissions"], 1024):
                 fields=("subject_id","operation","resource","effect","not_before_ms","not_after_ms","resource_match","key_id","active")
-                if type(item) is dict and "owner_runtime_store" in item:
-                    _closed(item,(*fields,"owner_runtime_store"))
-                    item={**item,"owner_runtime_store":OwnerRuntimeStore.parse(item["owner_runtime_store"])}
-                else:
-                    _closed(item,fields)
+                if type(item) is not dict:
+                    raise TypeError("Expected an exact receiver permission")
+                extras = tuple(name for name in ("owner_runtime_store", "procedure_recovery_operation") if name in item)
+                _closed(item, (*fields, *extras))
+                if "owner_runtime_store" in item:
+                    operation = item["operation"]
+                    item = {**item, "owner_runtime_store": OwnerRuntimeStore.parse(
+                        item["owner_runtime_store"], include_activation=type(operation) is str and operation.endswith(".v2"))}
+                if "procedure_recovery_operation" in item and type(item["procedure_recovery_operation"]) is not str:
+                    raise TypeError("Expected an exact original Procedure operation")
                 rules.append(PermissionRule(**item))
             revocations = []
             for item in _array(value["revoked_subject_keys"], 1024):

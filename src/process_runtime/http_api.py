@@ -24,7 +24,11 @@ ERROR_STATUS = {"unauthenticated": 401, "forbidden": 403, "not_found": 404,
                 "stale_fence": 409, "lease_expired": 409, "replay_rejected": 409,
                 "unknown_outcome": 409, "storage_unavailable": 503}
 OWNER_ERROR_STATUS = {"identity_required": 409, "identity_mismatch": 409, "handoff_retired": 409}
-PROCEDURE_ROUTES = {"/v1/procedures/commands": "execute", "/v1/procedures/queries": "query"}
+PROCEDURE_CAPABILITIES = {"/v1/procedures": 1, "/v2/procedures": 2}
+PROCEDURE_ROUTES = {
+    f"{path}/{route}": (version, action) for path, version in PROCEDURE_CAPABILITIES.items()
+    for route, action in (("commands", "execute"), ("queries", "query"))
+}
 PROCEDURE_ERROR_STATUS = {"cursor_stale": 409}
 
 
@@ -100,11 +104,13 @@ def make_server(runtime, *, host="127.0.0.1", port=0, procedures=None):
             except (BrokenPipeError, ConnectionResetError):
                 pass
         def error(self, error, request_id=None):
-            if self.path in PROCEDURE_ROUTES or self.path == "/v1/procedures":
+            if self.path in PROCEDURE_ROUTES or self.path in PROCEDURE_CAPABILITIES:
+                version = (PROCEDURE_ROUTES[self.path][0] if self.path in PROCEDURE_ROUTES
+                           else PROCEDURE_CAPABILITIES[self.path])
                 allowed = ERROR_CODES + tuple(OWNER_ERROR_STATUS) + tuple(PROCEDURE_ERROR_STATUS)
                 code = error.code if error.code in allowed else "malformed_request"
                 status = PROCEDURE_ERROR_STATUS.get(code, OWNER_ERROR_STATUS.get(code, ERROR_STATUS.get(code, 400)))
-                self.reply(status, {"schema": "procedure.error.v1", "request_id": request_id, "code": code,
+                self.reply(status, {"schema": f"procedure.error.v{version}", "request_id": request_id, "code": code,
                                     "retryable": code == "storage_unavailable"})
                 return
             owner = self.path.startswith("/owner/v1/") or self.path == "/v1/store/queries"
@@ -120,9 +126,10 @@ def make_server(runtime, *, host="127.0.0.1", port=0, procedures=None):
                        "code": code, "detail": "Runtime request was rejected: " + code,
                        "retryable": code == "storage_unavailable" or getattr(error, "retryable", False) is True})
         def do_GET(self):
-            if self.path == "/v1/procedures" and procedures is not None:
+            if self.path in PROCEDURE_CAPABILITIES and procedures is not None:
                 try:
-                    self.reply(200, procedures.capabilities())
+                    version = PROCEDURE_CAPABILITIES[self.path]
+                    self.reply(200, procedures.capabilities(wire_version=version))
                 except DomainError as error:
                     self.error(error)
                 except (sqlite3.Error, OSError):
@@ -184,7 +191,8 @@ def make_server(runtime, *, host="127.0.0.1", port=0, procedures=None):
                 admitted = True
                 raw = self.read_body(int(lengths[0]))
                 transport = parse_json(raw)
-                expected_transport = "procedure.transport.v1" if procedure_route else "runtime.transport.v1"
+                version = PROCEDURE_ROUTES[self.path][0] if procedure_route else 1
+                expected_transport = f"procedure.transport.v{version}" if procedure_route else "runtime.transport.v1"
                 if (type(transport) is not dict or set(transport) != {"schema", "request", "authority_base64"}
                         or transport["schema"] != expected_transport or type(transport["authority_base64"]) is not str):
                     raise DomainError("malformed_request", "Unsupported transport envelope")
@@ -208,11 +216,12 @@ def make_server(runtime, *, host="127.0.0.1", port=0, procedures=None):
                 if self.path == "/v1/store/queries" and (type(request) is not dict or request.get("schema") != "owner.store-query.v1"):
                     raise DomainError("unsupported_contract", "Expected the separate owner identity channel")
                 if procedure_route:
-                    action = getattr(procedures, PROCEDURE_ROUTES[self.path])
+                    action = getattr(procedures, PROCEDURE_ROUTES[self.path][1])
+                    result = action(request, authority, wire_version=version)
                 else:
                     action = getattr(runtime, {"/v1/commands": "execute", "/v1/queries": "query", "/v1/store/queries": "owner_query",
                                      "/owner/v1/commands": "owner_execute", "/owner/v1/queries": "owner_query"}[self.path])
-                result = action(request, authority)
+                    result = action(request, authority)
                 self.reply(200, result)
             except DomainError as error:
                 auth_diagnostic = error

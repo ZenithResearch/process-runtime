@@ -18,6 +18,7 @@ from .procedures import PROCEDURE_OPCODES, ProcedureApplication
 from .receiver_config import ConfiguredReceiverVerifier, PinnedReceiverHelper, _array, _closed, _private_json
 
 CONFIG_SCHEMA = "runtime.procedure-configuration.v1"
+V2_CONFIG_SCHEMA = "runtime.procedure-configuration.v2"
 MAX_CONFIG_BYTES = 262144
 MAX_MODULE_BYTES = 1024 * 1024
 FRANK_DISTRIBUTION = "frank-executor"
@@ -45,6 +46,7 @@ def _require_receiver(verifier):
            f"runtime.{operation}.v1" not in descriptor_names
            for operation, opcode in PROCEDURE_OPCODES.items()):
         raise ProcedureConfigurationError("Procedure native operations and descriptors are unavailable")
+    return descriptor_names
 
 
 def _check_spec(spec, expected):
@@ -157,6 +159,7 @@ class ReviewedPublication:
     frank: object
     manifest_sha256: str
     adapters: dict
+    review_sha256: str
 
     def qualify(self, procedure, repository, expected_store):
         namespace, procedure_id = self.source["namespace"], self.source["procedure_id"]
@@ -178,10 +181,12 @@ class ProcedureComposition:
     expected_store: dict
     verifier: ConfiguredReceiverVerifier
     publication: ReviewedPublication | None
+    enable_v2: bool = False
 
     def bind(self, store):
         """Verify admitted owner storage before exposing the HTTP routes."""
-        procedure = ProcedureApplication(store, verifier=self.verifier, audience=self.verifier.audience)
+        procedure = ProcedureApplication(store, verifier=self.verifier, audience=self.verifier.audience,
+                                         enable_v2=self.enable_v2)
         try:
             with store.transaction() as tx:
                 observed = tx.store_info("procedure-startup", {key: self.expected_store[key]
@@ -191,9 +196,17 @@ class ProcedureComposition:
                 repository = tx.procedure_repository()
                 if repository is None or not repository.physical:
                     raise ProcedureConfigurationError("Procedure requires existing physical owner storage")
+                if self.enable_v2 and not repository.discovery:
+                    raise ProcedureConfigurationError("Procedure v2 requires the reviewed discovery storage migration")
                 repository.files.directory.check_directory()
                 if self.publication is not None:
                     procedure.manifest_verifier = self.publication.qualify(procedure, repository, self.expected_store)
+                    if procedure.manifest_verifier is not None:
+                        procedure.publication_selection = Snapshot.of({
+                            "store": self.expected_store, "source": self.publication.source,
+                            "manifest_sha256": self.publication.manifest_sha256,
+                            "review_sha256": self.publication.review_sha256,
+                        })
             return procedure
         except ProcedureConfigurationError:
             raise
@@ -218,20 +231,24 @@ def _reviewed_publication(value, expected_store):
         digest(item)
     frank = _load_frank(frank_pin)
     return ReviewedPublication(source, frank, frank_pin["manifest_sha256"],
-                               _adapter_registry(selection["adapters"], frank))
+                               _adapter_registry(selection["adapters"], frank), Snapshot.of(selection).digest)
 
 
 def load_procedure_composition(path, verifier):
     """Load the exact, private selection. Storage opens only after this succeeds."""
     try:
-        _require_receiver(verifier)
+        descriptor_names = _require_receiver(verifier)
         config = _closed(_private_json(path, MAX_CONFIG_BYTES), ("schema", "expected_store", "publication"))
-        if config["schema"] != CONFIG_SCHEMA:
+        if config["schema"] not in (CONFIG_SCHEMA, V2_CONFIG_SCHEMA):
             raise ProcedureConfigurationError("Unsupported Procedure startup configuration")
+        enable_v2 = config["schema"] == V2_CONFIG_SCHEMA
+        if enable_v2 and any(f"runtime.{operation}.v2" not in descriptor_names for operation in authority.PROCEDURE_V2_OPCODES):
+            raise ProcedureConfigurationError("Procedure v2 native descriptors are unavailable")
         expected_store = validate_wire(config["expected_store"], "store")
         publication = config["publication"]
         return ProcedureComposition(expected_store, verifier,
-                                    None if publication is None else _reviewed_publication(publication, expected_store))
+                                    None if publication is None else _reviewed_publication(publication, expected_store),
+                                    enable_v2)
     except ProcedureConfigurationError:
         raise
     except (OSError, ValueError, TypeError, RuntimeClientError) as error:

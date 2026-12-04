@@ -17,6 +17,7 @@ from typing import Callable
 from .contracts import MAX_REQUEST_BYTES, validate
 from .domain import DomainError, Snapshot, digest, identifier, positive
 from .ports import VerifiedAuthority
+from process_runtime_client.procedure_v2_contract import COMMANDS as PROCEDURE_V2_COMMANDS, QUERIES as PROCEDURE_V2_QUERIES
 
 DEFAULT_AUDIENCE = "runtime://receiver-local"
 OPCODES = {
@@ -38,6 +39,16 @@ PROCEDURE_QUERIES = ("procedure.source.get", "procedure.file.get", "procedure.so
                      "procedure.source.catalog", "procedure.publication.get")
 PROCEDURE_OPCODES = {operation: 0x70 + index for index, operation in enumerate(PROCEDURE_COMMANDS + PROCEDURE_QUERIES)}
 ALL_OPCODES = {**OPCODES, **OWNER_OPCODES, **PROCEDURE_OPCODES}
+PROCEDURE_V2_OPCODES = {operation: 0x90 + index for index, operation in enumerate(PROCEDURE_V2_COMMANDS + PROCEDURE_V2_QUERIES)}
+PROCEDURE_V2_SCHEMAS = {"procedure.command.v2": "command", "procedure.query.v2": "query"}
+NATIVE_OPERATIONS = {**{f"runtime.{op}.v1": opcode for op, opcode in ALL_OPCODES.items()},
+                     **{f"runtime.{op}.v2": opcode for op, opcode in PROCEDURE_V2_OPCODES.items()}}
+PROCEDURE_RESULT_RECOVERY = "runtime.procedure.command.result.get.v2"
+PROCEDURE_RECOVERY_PURPOSES = frozenset(
+    f"runtime.{operation}.v{version}"
+    for version, commands in ((1, PROCEDURE_COMMANDS), (2, PROCEDURE_V2_COMMANDS))
+    for operation in commands
+)
 PROCEDURE_STABLE_KEY = r"[a-z][a-z0-9._-]{0,63}"
 OWNER_HANDOFF_OPERATIONS = frozenset({"handoff.consume", "handoff.retire", "handoff.inspect", "run.cancel", "run.effect-settlement"})
 MAX_AUTHORITY_BYTES = 4_400_000
@@ -55,33 +66,47 @@ def _request(snapshot: Snapshot) -> dict:
     if not isinstance(snapshot, Snapshot):
         raise DomainError("malformed_request", "Expected retained request snapshot")
     body = snapshot.value
+    if type(body) is not dict or type(body.get("schema")) is not str:
+        raise DomainError("malformed_request", "Unsupported request envelope")
     from . import owner_contracts
-    if type(body) is dict and body.get("schema") in owner_contracts.SCHEMAS:
+    if body["schema"] in owner_contracts.SCHEMAS:
         owner_contracts.validate(body)
-    elif type(body) is dict and body.get("schema") in ("procedure.command.v1", "procedure.query.v1"):
+    elif body["schema"] in PROCEDURE_V2_SCHEMAS:
+        from process_runtime_client.client import RuntimeClientError
+        from process_runtime_client.procedure_v2_contract import validate_wire
+        try:
+            validate_wire(body, PROCEDURE_V2_SCHEMAS[body["schema"]])
+        except RuntimeClientError as error:
+            raise DomainError("malformed_request", "Procedure v2 request violates the closed wire contract") from error
+    elif body["schema"] in ("procedure.command.v1", "procedure.query.v1"):
         from process_runtime_client.client import RuntimeClientError
         from process_runtime_client.procedure_contract import validate_wire
         try:
             validate_wire(body, "command" if body["schema"] == "procedure.command.v1" else "query")
         except RuntimeClientError as error:
             raise DomainError("malformed_request", "Procedure request violates the closed wire contract") from error
-    elif type(body) is not dict or body.get("schema") not in ("runtime.command.v1", "runtime.query.v1"):
+    elif body["schema"] not in ("runtime.command.v1", "runtime.query.v1"):
         raise DomainError("malformed_request", "Unsupported request envelope")
     else:
         validate(body, "command" if body["schema"] == "runtime.command.v1" else "query")
-    if body["operation"] not in ALL_OPCODES:
+    if _operation_name(body) not in NATIVE_OPERATIONS:
         raise DomainError("unsupported_contract", "Operation has no receiver-local opcode")
     return body
 
 
+def _operation_name(body):
+    version = 2 if body["schema"] in PROCEDURE_V2_SCHEMAS else 1
+    return f"runtime.{body['operation']}.v{version}"
+
+
 def operation_name(snapshot: Snapshot) -> str:
-    return f"runtime.{_request(snapshot)['operation']}.v1"
+    return _operation_name(_request(snapshot))
 
 
 def resource_for(snapshot: Snapshot) -> str:
     body = _request(snapshot)
     op, p = body["operation"], body.get("payload", {})
-    if op in PROCEDURE_OPCODES:
+    if body["schema"] in PROCEDURE_V2_SCHEMAS or op in PROCEDURE_OPCODES:
         from process_runtime_client.procedure_contract import resource_for as procedure_resource
         return procedure_resource(body)
     if op == "store.describe":
@@ -149,7 +174,7 @@ def authorize_binding(verified: VerifiedAuthority, snapshot: Snapshot, now_ms: i
         raise DomainError("unauthenticated", "Authority mode is not admitted by this receiver", diagnostic_reason="authority_mode_not_admitted")
     if (verified.audience != expected_audience or verified.operation != body["operation"]
             or verified.resource != resource_for(snapshot) or verified.request_digest != snapshot.digest
-            or type(verified.opcode) is not int or verified.opcode != ALL_OPCODES[body["operation"]]
+            or type(verified.opcode) is not int or verified.opcode != NATIVE_OPERATIONS[_operation_name(body)]
             or not _hex(verified.session_id, 32) or not _hex(verified.nonce, 24)):
         raise DomainError("forbidden", "Authority does not bind this exact request")
     if body["schema"] == "runtime.command.v1" and body["resource"] != verified.resource:
@@ -216,7 +241,7 @@ class LocalDevUntrustedVerifier:
             raise DomainError("unauthenticated", "Expected explicit local development authority", diagnostic_reason="local_dev_envelope_shape")
         verified = VerifiedAuthority(self.subject_id, "local-dev", self.audience, body["operation"],
             resource_for(command), command.digest, value["issued_at_ms"], value["expires_at_ms"],
-            value["session_id"], ALL_OPCODES[body["operation"]], value["nonce"],
+            value["session_id"], NATIVE_OPERATIONS[_operation_name(body)], value["nonce"],
             Snapshot.of({"mode": "local_dev_untrusted", "operation": operation_name(command)}).digest,
             "local_dev_untrusted")
         authorize_binding(verified, command, now_ms, allow_local_dev=True, expected_audience=self.audience)
@@ -246,15 +271,19 @@ class VerifierKey:
 class OwnerRuntimeStore:
     store_id: str
     dataset_epoch: str
+    activation_id: str | None = None
 
     def __post_init__(self):
         from .store_identity import uuid_text
-        if not uuid_text(self.store_id) or not uuid_text(self.dataset_epoch):
+        if (not uuid_text(self.store_id) or not uuid_text(self.dataset_epoch)
+                or self.activation_id is not None and not uuid_text(self.activation_id)):
             raise ValueError("Owner Runtime permission requires canonical Store and dataset identifiers")
 
     @classmethod
-    def parse(cls, value):
-        if type(value) is not dict or set(value) != {"store_id","dataset_epoch"}:
+    def parse(cls, value, *, include_activation=False):
+        fields = {"store_id", "dataset_epoch", "activation_id"} if include_activation else {"store_id", "dataset_epoch"}
+        if (type(value) is not dict or set(value) != fields
+                or include_activation and value["activation_id"] is None):
             raise ValueError("Owner Runtime permission requires an exact Store selector")
         return cls(**value)
 
@@ -271,12 +300,13 @@ class PermissionRule:
     key_id: str | None = None
     active: bool = True
     owner_runtime_store: OwnerRuntimeStore | None = None
+    procedure_recovery_operation: str | None = None
 
     def __post_init__(self):
         identifier(self.subject_id)
         if self.key_id is not None:
             identifier(self.key_id)
-        if (self.operation not in {f"runtime.{op}.v1" for op in ALL_OPCODES}
+        if (self.operation not in NATIVE_OPERATIONS
                 or self.effect not in ("allow", "deny") or type(self.resource) is not str
                 or not 1 <= len(self.resource) <= 4096 or any(ord(c) < 32 for c in self.resource)
                 or "*" in self.resource or self.resource_match not in ("exact", "prefix")
@@ -285,18 +315,31 @@ class PermissionRule:
                 or type(self.not_before_ms) is not int or type(self.not_after_ms) is not int
                 or not 0 <= self.not_before_ms < self.not_after_ms):
             raise ValueError("Invalid exact or explicit prefix receiver permission")
-        operation = self.operation.removeprefix("runtime.").removesuffix(".v1")
-        if operation in PROCEDURE_OPCODES:
+        operation, version = self.operation.removeprefix("runtime.").rsplit(".", 1)
+        if operation in (PROCEDURE_V2_OPCODES if version == "v2" else PROCEDURE_OPCODES):
             target = "catalog" if operation == "procedure.source.catalog" else f"sources/{PROCEDURE_STABLE_KEY}"
             if self.resource_match != "exact" or not re.fullmatch(f"procedures/{PROCEDURE_STABLE_KEY}/{target}", self.resource):
                 raise ValueError("Procedure permissions require an exact namespace and resource")
-        if self.owner_runtime_store is not None:
+        if version == "v2":
+            if ((self.effect == "allow" or self.owner_runtime_store is not None)
+                    and (not isinstance(self.owner_runtime_store, OwnerRuntimeStore)
+                         or self.owner_runtime_store.activation_id is None)):
+                raise ValueError("Procedure v2 permissions require an exact owner activation")
+        elif self.owner_runtime_store is not None:
             run = r"runs/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
             pattern = (r"handoffs/[a-f0-9]{64}" if operation.startswith("handoff.") else run
                        if operation=="run.cancel" else run+r"/effect-settlement" if operation=="run.effect-settlement" else "store")
-            if (not isinstance(self.owner_runtime_store,OwnerRuntimeStore) or operation not in OWNER_HANDOFF_OPERATIONS|{"store.describe"}
+            if (not isinstance(self.owner_runtime_store,OwnerRuntimeStore) or self.owner_runtime_store.activation_id is not None
+                or operation not in OWNER_HANDOFF_OPERATIONS|{"store.describe"}
                 or self.resource_match!="exact" or re.fullmatch(pattern,self.resource) is None):
                 raise ValueError("Owner Runtime permissions require a selected operation and exact resource")
+        recovery = self.procedure_recovery_operation
+        if self.operation == PROCEDURE_RESULT_RECOVERY:
+            if ((self.effect == "allow" or recovery is not None)
+                    and (type(recovery) is not str or recovery not in PROCEDURE_RECOVERY_PURPOSES)):
+                raise ValueError("Procedure result recovery permissions require an exact original operation")
+        elif recovery is not None:
+            raise ValueError("An original operation selector is only supported for Procedure result recovery")
 
 
 @dataclass(frozen=True)
@@ -317,7 +360,7 @@ class ReceiverPolicy:
             raise ValueError("Receiver policy must be immutable and explicit")
         names = set()
         for name, fingerprint, handler in self.descriptors:
-            if name in names or name not in {f"runtime.{op}.v1" for op in ALL_OPCODES}:
+            if name in names or name not in NATIVE_OPERATIONS:
                 raise ValueError("Duplicate or unsupported receiver descriptor")
             if (not isinstance(handler,str) or re.fullmatch(r"[!-~]{1,256}",handler) is None
                     or handler.startswith("dev/")):
@@ -330,12 +373,18 @@ class ReceiverPolicy:
         from .owner_contracts import COMMAND_SCHEMA, QUERY_SCHEMA, STORE_SCHEMA
         operation_body=request.get("operation") if request else None
         schema=request.get("schema") if request else None
-        owner_only=schema in {COMMAND_SCHEMA,QUERY_SCHEMA} and operation_body in OWNER_HANDOFF_OPERATIONS
-        expected=request.get("expected_store") if schema in {COMMAND_SCHEMA,QUERY_SCHEMA,STORE_SCHEMA} else None
-        selected=OwnerRuntimeStore.parse(expected) if expected is not None else None
+        procedure_v2 = schema in PROCEDURE_V2_SCHEMAS
+        owner_only=procedure_v2 or schema in {COMMAND_SCHEMA,QUERY_SCHEMA} and operation_body in OWNER_HANDOFF_OPERATIONS
+        expected=request.get("expected_store") if procedure_v2 or schema in {COMMAND_SCHEMA,QUERY_SCHEMA,STORE_SCHEMA} else None
+        selected=OwnerRuntimeStore.parse(expected, include_activation=procedure_v2) if expected is not None else None
+        recovery = None
+        if operation == PROCEDURE_RESULT_RECOVERY and schema == "procedure.query.v2":
+            payload = request["payload"]
+            recovery = f"runtime.{payload['original_operation']}.v{payload['original_wire_version']}"
         return [rule for rule in self.rules if rule.active and rule.subject_id==subject
                 and (rule.key_id is None or rule.key_id==key) and rule.operation==operation
                 and (rule.resource==resource if rule.resource_match=="exact" else resource.startswith(rule.resource))
+                and (rule.procedure_recovery_operation is None or rule.procedure_recovery_operation == recovery)
                 and (rule.owner_runtime_store==selected if rule.owner_runtime_store is not None else not owner_only or rule.effect=="deny")]
 
     def require_permission(self, subject: str, key: str, operation: str, resource: str, now_ms: int, *, request=None) -> None:
@@ -423,7 +472,7 @@ class SecSExecutionAuthorityVerifier:
             raise DomainError("unauthenticated", "Native verified context is incompatible with this receiver") from exc
         authorize_binding(verified, command, now_ms, expected_audience=policy.audience)
         policy.require_permission(verified.subject_id, verified.key_id, name, verified.resource, now_ms, request=body)
-        if body["operation"] in PROCEDURE_OPCODES:
+        if body["schema"] in PROCEDURE_V2_SCHEMAS or body["operation"] in PROCEDURE_OPCODES:
             try:
                 unchanged = self.load_policy() == policy
             except Exception:

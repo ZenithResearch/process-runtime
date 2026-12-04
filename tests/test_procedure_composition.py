@@ -14,7 +14,7 @@ from process_runtime.__main__ import main
 from process_runtime.domain import DomainError, Snapshot, sha256
 from process_runtime.http_api import make_server
 from process_runtime.procedure_composition import (
-    CONFIG_SCHEMA, ProcedureConfigurationError,
+    CONFIG_SCHEMA, V2_CONFIG_SCHEMA, ProcedureConfigurationError,
     load_procedure_composition,
 )
 from process_runtime.procedures import COMMANDS, QUERIES, PROCEDURE_OPCODES, ProcedureApplication
@@ -79,6 +79,26 @@ class _StartupFixture(unittest.TestCase):
 
 
 class ProcedureStartup(_StartupFixture):
+    def test_v2_requires_both_the_native_catalog_and_the_reviewed_storage_extension(self):
+        verifier = self.configure_candidate_catalog()
+        owner = fixture.ProcedureTests()
+        owner.setUp()
+        self.addCleanup(owner.tearDown)
+        write(self.procedure_config, {"schema": V2_CONFIG_SCHEMA, "expected_store": owner.identity, "publication": None})
+        with self.assertRaisesRegex(ProcedureConfigurationError, "v2 native descriptors"):
+            load_procedure_composition(self.procedure_config, verifier)
+        self.policy["descriptors"].extend(
+            {"operation": f"runtime.{operation}.v2", "fingerprint": "b" * 64, "handler_id": "fixture-procedure-v2"}
+            for operation in authority.PROCEDURE_V2_OPCODES)
+        write(self.policy_file, self.policy)
+        selected = load_procedure_composition(self.procedure_config, verifier)
+        with self.assertRaisesRegex(ProcedureConfigurationError, "discovery storage migration"):
+            selected.bind(owner.store)
+        owner.store.install_procedure_discovery(expected_store=owner.identity)
+        procedure = selected.bind(owner.store)
+        self.assertEqual(procedure.capabilities(wire_version=2)["schema"], "procedure.capabilities.v2")
+        self.assertIsNone(procedure.manifest_verifier)
+
     def test_unprovisioned_receiver_catalog_rejects_before_opening_storage(self):
         verifier = load_receiver_configuration(self.receiver_config)
         with self.assertRaisesRegex(ProcedureConfigurationError, "native operations and descriptors"):

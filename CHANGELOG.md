@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Add an independently admitted Procedure v2 channel — author display metadata, amend imported originals, discover verified publications and recover exact results while retaining v1 resources and readers.
 - Add a reviewed Procedure discovery storage extension — index verified historical publications and retain immutable display metadata alongside exact v1 revisions.
 - Require exact Store and resource scopes for native owner handoff operations — preserve legacy cancel and consume grants without extending them to the owner wire.
 - Admit the exact Procedure operation catalog through the configured native verifier — keep signed namespace, resource, owner activation and command/query bindings on the separate Procedure routes.

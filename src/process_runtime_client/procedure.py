@@ -9,8 +9,11 @@ from .procedure_contract import validate_wire
 
 
 class ProcedureClient(RuntimeClient):
+    wire_version = 1
+    validate_wire = staticmethod(validate_wire)
+
     def capabilities(self):
-        call = request.Request(self.endpoint + "/v1/procedures")
+        call = request.Request(f"{self.endpoint}/v{self.wire_version}/procedures")
         return self._request(call, kind="capabilities")
 
     def execute(self, command, evidence=None):
@@ -29,13 +32,13 @@ class ProcedureClient(RuntimeClient):
     def _request(self, call, *, kind, body=None, command=False):
         try:
             with self.opener.open(call, timeout=self.timeout) as response:
-                decoded = validate_wire(self._response_bytes(response), kind)
+                decoded = self.validate_wire(self._response_bytes(response), kind)
                 if body is not None:
                     _associate(decoded, body, command=command)
                 return decoded
         except error.HTTPError as exc:
             try:
-                decoded = validate_wire(self._response_bytes(exc), "error")
+                decoded = self.validate_wire(self._response_bytes(exc), "error")
                 if decoded["request_id"] != (body["request_id"] if body is not None else None):
                     raise ValueError("Procedure error did not bind request")
             except (ValueError, UnicodeError, RuntimeClientError):
@@ -48,17 +51,17 @@ class ProcedureClient(RuntimeClient):
 
     def _send_procedure(self, body, evidence, *, command):
         kind, route, result = ("command", "commands", "command_result") if command else ("query", "queries", "query_result")
-        body = json.loads(json.dumps(validate_wire(body, kind), allow_nan=False))
+        body = json.loads(json.dumps(self.validate_wire(body, kind), allow_nan=False))
         if evidence is None:
             if self.authority is None:
                 raise RuntimeClientError("unauthenticated")
             evidence = self.authority(json.loads(json.dumps(body)))
         if type(evidence) is not bytes:
             raise RuntimeClientError("unauthenticated")
-        payload = {"schema": "procedure.transport.v1", "request": body,
+        payload = {"schema": f"procedure.transport.v{self.wire_version}", "request": body,
                    "authority_base64": base64.b64encode(evidence).decode("ascii")}
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-        call = request.Request(self.endpoint + "/v1/procedures/" + route, data=encoded,
+        call = request.Request(f"{self.endpoint}/v{self.wire_version}/procedures/{route}", data=encoded,
                                headers={"Content-Type": "application/json"}, method="POST")
         return self._request(call, kind=result, body=body, command=command)
 
@@ -94,6 +97,35 @@ def _associate(result, body, *, command):
         if data["artifact"] != p["artifact"]:
             raise ValueError("Procedure file result does not identify the requested file")
         _verify_file(data["artifact"], base64.b64decode(data["content_base64"], validate=True))
+    elif operation == "procedure.publication.list":
+        if (data["source_ref"] != p["source_ref"] or data["procedure_id"] != p["procedure_id"]
+                or len(data["rows"]) > p["limit"]):
+            raise ValueError("Procedure publication page exceeds its exact requested scope")
+        for row in data["rows"]:
+            version = row["pin"]["process_version"]
+            identity = f"urn:zenith:runtime:version:{result['store']['store_id']}:{version}:procedure-binding"
+            if (row["binding_ref"]["id"], row["binding_ref"]["revisionId"]) != (identity, identity + ":v1"):
+                raise ValueError("Procedure publication row does not bind its exact Runtime version")
+    elif operation == "procedure.publication.eligibility":
+        if any(data[key] != p[key] for key in ("procedure_id", "source_ref", "binding_ref", "pin")):
+            raise ValueError("Procedure eligibility does not bind the requested source and executable")
+    elif operation == "procedure.command.result.get":
+        if data["status"] == "committed":
+            original = data["original_result"]
+            version = p["original_wire_version"]
+            original_data = original["result"]
+            original_source = original_data["binding"] if original["operation"] == "procedure.publish" else original_data
+            source_id = f"urn:zenith:runtime:procedure:{result['store']['store_id']}:{result['namespace']}:{p['procedure_id']}"
+            if (data["original_request_digest"] != p["original_request_digest"]
+                    or original["schema"] != f"procedure.result.v{version}"
+                    or original["operation"] != p["original_operation"]
+                    or original["request_id"] != p["original_request_id"] or original["duplicate"]
+                    or original["store"] != result["store"] or original["namespace"] != result["namespace"]
+                    or original_source["procedure_id"] != p["procedure_id"]
+                    or original_source["source_ref"]["id"] != source_id):
+                raise ValueError("Procedure recovery does not bind the exact original result")
+            if original["operation"] == "procedure.publish":
+                _verify_projection(original["result"]["binding_ref"], original["result"]["jsonld"])
     elif command:
         if data["procedure_id"] != p["procedure_id"]:
             raise ValueError("Procedure source command result addresses a different source")

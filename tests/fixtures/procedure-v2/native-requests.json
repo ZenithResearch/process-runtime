@@ -1,0 +1,61 @@
+{
+  "schema": "procedure.v2-native-test-vectors.v1",
+  "vectors": [
+    {
+      "opcode": 144,
+      "native_operation": "runtime.procedure.source.create.v2",
+      "phase": "command",
+      "resource": "procedures/owned/sources/review",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.source.create\",\"payload\":{\"display_metadata\":{\"summary\":\"Retain the reviewed notes.\\nExact.\",\"title\":\"Évaluation\"},\"instructions\":[{\"content_base64\":\"UHJlc2VydmUgdGhlIG9yaWdpbmFsIG9ic2VydmF0aW9ucy4=\",\"media_type\":\"text/plain\",\"name\":\"read-notes\",\"resource_requirements\":[\"notes.source\"],\"role\":\"reviewer\",\"step_ids\":[\"capture\"]}],\"procedure_id\":\"review\",\"semantic_content\":{\"actions\":[{\"meaning\":\"Review the retained notes.\",\"operation\":\"urn:test:review\"}],\"applicability\":[\"urn:test:notes\"],\"id\":\"urn:test:personal-review:review\",\"inputSchema\":{\"minimum\":1.25,\"type\":\"number\"},\"outcomes\":true,\"rules\":[\"Capture the retained notes.\",\"Confirm the reviewed decision.\"],\"schemaDialect\":\"https://json-schema.org/draft/2020-12/schema\",\"version\":\"authored-v1\"}},\"request_id\":\"v2-0\",\"schema\":\"procedure.command.v2\"}",
+      "request_sha256": "8fbe1c65c0b5e0fa99d91a7eabc619545a3aa36caf5cd15abd09e79e84b2585a"
+    },
+    {
+      "opcode": 145,
+      "native_operation": "runtime.procedure.source.import.v2",
+      "phase": "command",
+      "resource": "procedures/owned/sources/review",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.source.import\",\"payload\":{\"asserted_original_author\":\"urn:test:creator\",\"display_metadata\":{\"summary\":\"Retain the reviewed notes.\\nExact.\",\"title\":\"Évaluation\"},\"instructions\":[{\"content_base64\":\"UHJlc2VydmUgdGhlIG9yaWdpbmFsIG9ic2VydmF0aW9ucy4=\",\"media_type\":\"text/plain\",\"name\":\"read-notes\",\"resource_requirements\":[\"notes.source\"],\"role\":\"reviewer\",\"step_ids\":[\"capture\"]}],\"originals\":[{\"content_base64\":\"QXJjaGl2ZWQgbm90ZXM=\",\"media_type\":\"text/plain\",\"name\":\"old\",\"origin\":{\"path\":\"notes/original.md\",\"repository\":\"urn:test:archive\",\"revision\":\"old\"}}],\"procedure_id\":\"review\",\"semantic_content\":{\"actions\":[{\"meaning\":\"Review the retained notes.\",\"operation\":\"urn:test:review\"}],\"applicability\":[\"urn:test:notes\"],\"id\":\"urn:test:personal-review:review\",\"inputSchema\":{\"minimum\":1.25,\"type\":\"number\"},\"outcomes\":true,\"rules\":[\"Capture the retained notes.\",\"Confirm the reviewed decision.\"],\"schemaDialect\":\"https://json-schema.org/draft/2020-12/schema\",\"version\":\"authored-v1\"}},\"request_id\":\"v2-1\",\"schema\":\"procedure.command.v2\"}",
+      "request_sha256": "7346604a82ad1aae949b3c619527be3873535229b2982ade1b4a71e424b803bd"
+    },
+    {
+      "opcode": 146,
+      "native_operation": "runtime.procedure.source.revise.v2",
+      "phase": "command",
+      "resource": "procedures/owned/sources/review",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.source.revise\",\"payload\":{\"display_metadata\":null,\"instructions\":[{\"content_base64\":\"UHJlc2VydmUgdGhlIG9yaWdpbmFsIG9ic2VydmF0aW9ucy4=\",\"media_type\":\"text/plain\",\"name\":\"read-notes\",\"resource_requirements\":[\"notes.source\"],\"role\":\"reviewer\",\"step_ids\":[\"capture\"]}],\"originals\":{\"asserted_original_author\":null,\"choice\":\"replace\",\"entries\":[{\"action\":\"retain\",\"artifact\":{\"byteLength\":16,\"id\":\"urn:test:file\",\"mediaType\":\"text/plain\",\"revisionId\":\"urn:test:file:v1\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"name\":\"old\"},{\"action\":\"upload\",\"content_base64\":\"UmV2aWV3ZWQgbm90ZXM=\",\"media_type\":\"text/plain\",\"name\":\"new\"}]},\"procedure_id\":\"review\",\"semantic_content\":{\"actions\":[{\"meaning\":\"Review the retained notes.\",\"operation\":\"urn:test:review\"}],\"applicability\":[\"urn:test:notes\"],\"id\":\"urn:test:personal-review:review\",\"inputSchema\":{\"minimum\":1.25,\"type\":\"number\"},\"outcomes\":true,\"rules\":[\"Capture the retained notes.\",\"Confirm the reviewed decision.\"],\"schemaDialect\":\"https://json-schema.org/draft/2020-12/schema\",\"version\":\"authored-v1\"},\"source_ref\":{\"byteLength\":924,\"id\":\"urn:zenith:runtime:procedure:10000000-0000-4000-8000-000000000001:owned:review\",\"mediaType\":\"application/ld+json\",\"revisionId\":\"urn:zenith:runtime:procedure:10000000-0000-4000-8000-000000000001:owned:review:v1\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},\"request_id\":\"v2-2\",\"schema\":\"procedure.command.v2\"}",
+      "request_sha256": "94b41450d634f87cf54539dadc6f8a4b845d3a7ed054eb9f2d58bd04b06dea18"
+    },
+    {
+      "opcode": 147,
+      "native_operation": "runtime.procedure.source.catalog.v2",
+      "phase": "query",
+      "resource": "procedures/owned/catalog",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.source.catalog\",\"payload\":{\"cursor\":null,\"limit\":10},\"request_id\":\"v2-3\",\"schema\":\"procedure.query.v2\"}",
+      "request_sha256": "e60fbdcc6caf755e0d861122909fd050c5290962120e70a36a4bb2187b61d852"
+    },
+    {
+      "opcode": 148,
+      "native_operation": "runtime.procedure.publication.list.v2",
+      "phase": "query",
+      "resource": "procedures/owned/sources/review",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.publication.list\",\"payload\":{\"cursor\":null,\"limit\":10,\"procedure_id\":\"review\",\"source_ref\":{\"byteLength\":924,\"id\":\"urn:zenith:runtime:procedure:10000000-0000-4000-8000-000000000001:owned:review\",\"mediaType\":\"application/ld+json\",\"revisionId\":\"urn:zenith:runtime:procedure:10000000-0000-4000-8000-000000000001:owned:review:v1\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},\"request_id\":\"v2-4\",\"schema\":\"procedure.query.v2\"}",
+      "request_sha256": "e7c3044ef6986925c5cae2ca53d370795ad020163446cce09bdcbd639fe4d3e5"
+    },
+    {
+      "opcode": 149,
+      "native_operation": "runtime.procedure.publication.eligibility.v2",
+      "phase": "query",
+      "resource": "procedures/owned/sources/review",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.publication.eligibility\",\"payload\":{\"binding_ref\":{\"byteLength\":924,\"id\":\"urn:zenith:runtime:version:10000000-0000-4000-8000-000000000001:review-v1:procedure-binding\",\"mediaType\":\"application/ld+json\",\"revisionId\":\"urn:zenith:runtime:version:10000000-0000-4000-8000-000000000001:review-v1:procedure-binding:v1\",\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"pin\":{\"compilation_hash\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"process_id\":\"review\",\"process_version\":\"review-v1\"},\"procedure_id\":\"review\",\"source_ref\":{\"byteLength\":924,\"id\":\"urn:zenith:runtime:procedure:10000000-0000-4000-8000-000000000001:owned:review\",\"mediaType\":\"application/ld+json\",\"revisionId\":\"urn:zenith:runtime:procedure:10000000-0000-4000-8000-000000000001:owned:review:v1\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},\"request_id\":\"v2-5\",\"schema\":\"procedure.query.v2\"}",
+      "request_sha256": "37ed0a0a82abd387209673810be86f750221495013e32be965e6d2e69a7e1401"
+    },
+    {
+      "opcode": 150,
+      "native_operation": "runtime.procedure.command.result.get.v2",
+      "phase": "query",
+      "resource": "procedures/owned/sources/review",
+      "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"namespace\":\"owned\",\"operation\":\"procedure.command.result.get\",\"payload\":{\"original_operation\":\"procedure.publish\",\"original_request_digest\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"original_request_id\":\"apply-1\",\"original_wire_version\":1,\"procedure_id\":\"review\"},\"request_id\":\"v2-6\",\"schema\":\"procedure.query.v2\"}",
+      "request_sha256": "4a5a1e97fb343a5857db0d527f73a1e91e96ce357ff9f90ef34b9b58d6e626a5"
+    }
+  ]
+}

@@ -13,14 +13,18 @@ from jsonschema.exceptions import SchemaError
 
 from process_runtime_client.client import RuntimeClientError
 from process_runtime_client.procedure_contract import resource_for, validate_wire
+from process_runtime_client.procedure_v2_contract import (COMMANDS as V2_COMMANDS, QUERIES as V2_QUERIES,
+                                                          validate_wire as validate_v2_wire)
 
 from .application import Runtime, commit_publication, load, prepare_publication
-from .authority import (DEFAULT_AUDIENCE, MAX_AUTHORITY_BYTES, MAX_CONTEXT_MS, PROCEDURE_OPCODES,
+from .authority import (DEFAULT_AUDIENCE, MAX_AUTHORITY_BYTES, MAX_CONTEXT_MS, PROCEDURE_OPCODES, PROCEDURE_V2_OPCODES,
+                        PROCEDURE_V2_SCHEMAS,
                         PROCEDURE_COMMANDS as COMMANDS, PROCEDURE_QUERIES as QUERIES)
 from .contracts import MAX_REQUEST_BYTES
 from .domain import ArtifactRef, DomainError, Snapshot, digest, identifier
 from .ports import RecordKind, RequestResult, VerifiedAuthority
 from .procedure_profile import MANIFEST, REVIEW, artifact, profile, publication_projection, render_source, source_projection, stable_iri
+from .procedure_sqlite import validate_display_metadata
 
 
 MAX_FILE_BYTES = 1024 * 1024
@@ -30,12 +34,13 @@ def _reject(code, detail):
     raise DomainError(code, detail)
 
 
-def _snapshot(value, kind):
+def _snapshot(value, kind, wire_version=1):
     try:
         snapshot = Snapshot.of(value)
         if len(snapshot.text.encode()) > MAX_REQUEST_BYTES:
             _reject("malformed_request", "Procedure request exceeds the transport bound")
-        validate_wire(snapshot.value, kind)
+        validator = validate_v2_wire if wire_version == 2 else validate_wire
+        validator(snapshot.value, kind)
         return snapshot
     except RuntimeClientError as exc:
         raise DomainError("malformed_request", "Procedure request violates the closed wire contract") from exc
@@ -71,24 +76,34 @@ def _validate_semantics(content):
 
 
 class ProcedureApplication:
-    def __init__(self, store, *, verifier, manifest_verifier=None, audience=DEFAULT_AUDIENCE, clock=None):
+    def __init__(self, store, *, verifier, manifest_verifier=None, enable_v2=False, publication_selection=None,
+                 audience=DEFAULT_AUDIENCE, clock=None):
         if verifier is None:
             raise ValueError("Procedure requires an explicit owner authority verifier")
         self.store, self.verifier, self.manifest_verifier = store, verifier, manifest_verifier
         self.audience = audience
+        self.enable_v2 = enable_v2
+        self.publication_selection = None if publication_selection is None else Snapshot.of(publication_selection)
         self.clock = clock or (lambda: time.time_ns() // 1_000_000)
         self._cursor_key = secrets.token_bytes(32)
         _, current_profile, _ = profile()
         self._profile_sha256 = current_profile["sha256"]
 
-    def capabilities(self):
+    def capabilities(self, wire_version=1):
         with self.store.transaction() as tx:
             repository = tx.procedure_repository()
             if repository is None or not repository.physical:
                 _reject("not_ready", "The identified owner has no Procedure physical file storage")
+            if wire_version == 2:
+                self._require_v2(repository)
             repository.files.directory.check_directory()
-        return {"schema": "procedure.capabilities.v1", "transport": "procedure.transport.v1",
-                "profile_sha256": self._profile_sha256, "commands": list(COMMANDS), "queries": list(QUERIES)}
+        commands, queries = (V2_COMMANDS, V2_QUERIES) if wire_version == 2 else (COMMANDS, QUERIES)
+        return {"schema": f"procedure.capabilities.v{wire_version}", "transport": f"procedure.transport.v{wire_version}",
+                "profile_sha256": self._profile_sha256, "commands": list(commands), "queries": list(queries)}
+
+    def _require_v2(self, repository):
+        if not self.enable_v2 or not repository.discovery:
+            _reject("not_ready", "Procedure v2 authority and discovery storage are not admitted")
 
     def _admit(self, tx, body, snapshot, evidence):
         if type(evidence) is not bytes or not 0 < len(evidence) <= MAX_AUTHORITY_BYTES:
@@ -104,6 +119,8 @@ class ProcedureApplication:
         repository = tx.procedure_repository()
         if repository is None:
             _reject("not_ready", "The identified owner has no Procedure storage")
+        if body["schema"] in PROCEDURE_V2_SCHEMAS:
+            self._require_v2(repository)
         if repository.physical:
             repository.files.directory.check_directory()
         elif body["schema"] == "procedure.command.v1":
@@ -114,9 +131,10 @@ class ProcedureApplication:
         identifier(authority.subject_id)
         identifier(authority.key_id)
         digest(authority.descriptor_fingerprint)
+        opcodes = PROCEDURE_V2_OPCODES if body["schema"] in PROCEDURE_V2_SCHEMAS else PROCEDURE_OPCODES
         if (authority.audience != self.audience or authority.operation != body["operation"]
                 or authority.resource != resource_for(body) or authority.request_digest != snapshot.digest
-                or type(authority.opcode) is not int or authority.opcode != PROCEDURE_OPCODES[body["operation"]]
+                or type(authority.opcode) is not int or authority.opcode != opcodes[body["operation"]]
                 or type(authority.session_id) is not str or not re.fullmatch(r"[a-f0-9]{32}", authority.session_id)
                 or type(authority.nonce) is not str or not re.fullmatch(r"[a-f0-9]{24}", authority.nonce)):
             _reject("forbidden", "Authority does not bind the Procedure operation and scoped resource")
@@ -130,8 +148,8 @@ class ProcedureApplication:
         tx.admit_replay(subject_id=authority.subject_id, session_id=authority.session_id, opcode=authority.opcode,
                         nonce=authority.nonce, expires_at_ms=authority.expires_at_ms)
 
-    def execute(self, command, evidence):
-        snapshot = _snapshot(command, "command")
+    def execute(self, command, evidence, *, wire_version=1):
+        snapshot = _snapshot(command, "command", wire_version)
         body = snapshot.value
         with self.store.transaction() as tx:
             authority, repository = self._admit(tx, body, snapshot, evidence)
@@ -140,26 +158,29 @@ class ProcedureApplication:
                 if prior.request_digest != snapshot.digest:
                     _reject("idempotency_conflict", "Procedure request identity has different intent")
                 result = {**prior.response.value, "duplicate": True}
-                return validate_wire(result, "command_result")
+                self._recheck(body, snapshot, authority, evidence)
+                validator = validate_v2_wire if wire_version == 2 else validate_wire
+                return validator(result, "command_result")
             self._replay(tx, authority)
             if body["operation"] == "procedure.publish":
                 result = self._publish(tx, repository, body, authority)
             else:
                 result = self._revise(repository, body, authority)
             self._recheck(body, snapshot, authority, evidence)
-            response = self._response(body, result, command=True)
+            response = self._response(body, result, command=True, wire_version=wire_version)
             tx.record_result(RequestResult(authority.subject_id, body["request_id"], snapshot.digest, Snapshot.of(response)))
             return response
 
-    def query(self, query, evidence):
-        snapshot = _snapshot(query, "query")
+    def query(self, query, evidence, *, wire_version=1):
+        snapshot = _snapshot(query, "query", wire_version)
         body = snapshot.value
         with self.store.transaction() as tx:
             authority, repository = self._admit(tx, body, snapshot, evidence)
             self._replay(tx, authority)
-            result = self._query(tx, repository, body, authority)
+            action = self._query_v2 if wire_version == 2 else self._query
+            result = action(tx, repository, body, authority)
             self._recheck(body, snapshot, authority, evidence)
-            return self._response(body, result, command=False)
+            return self._response(body, result, command=False, wire_version=wire_version)
 
     def _recheck(self, body, snapshot, original, evidence):
         current = self.verifier.verify(envelope=evidence, command=snapshot, now_ms=self.clock())
@@ -168,12 +189,14 @@ class ProcedureApplication:
         self._bind_authority(body, snapshot, current)
 
     @staticmethod
-    def _response(request, value, *, command):
+    def _response(request, value, *, command, wire_version):
         common = {"request_id": request["request_id"], "operation": request["operation"],
                   "store": request["expected_store"], "namespace": request["namespace"]}
+        validator = validate_v2_wire if wire_version == 2 else validate_wire
         if command:
-            return validate_wire({"schema": "procedure.result.v1", **common, "duplicate": False, "result": value}, "command_result")
-        return validate_wire({"schema": "procedure.query-result.v1", **common, "data": value}, "query_result")
+            return validator({"schema": f"procedure.result.v{wire_version}", **common, "duplicate": False, "result": value},
+                             "command_result")
+        return validator({"schema": f"procedure.query-result.v{wire_version}", **common, "data": value}, "query_result")
 
     @staticmethod
     def _file(repository, store, namespace, raw, media_type):
@@ -209,9 +232,31 @@ class ProcedureApplication:
                              _decode(entry["content_base64"]), entry["media_type"])})
         return bindings
 
+    def _replacement_originals(self, repository, store, namespace, source, replacement):
+        if source["source_mode"] != "imported":
+            _reject("not_ready", "Only an imported Procedure can replace its original documents")
+        selected = replacement["entries"]
+        if len({item["name"] for item in selected}) != len(selected):
+            _reject("malformed_request", "Replacement original names are ambiguous")
+        previous = {entry["name"]: entry for entry in source["imported_document_refs"]}
+        originals = []
+        for item in selected:
+            if item["action"] == "retain":
+                retained = previous.get(item["name"])
+                if retained is None or retained["artifact"] != item["artifact"]:
+                    _reject("not_found", "Original is absent from the exact reviewed Procedure source")
+                self._read_file(repository, retained["artifact"])
+                originals.append(retained)
+            else:
+                originals.extend(self._originals(repository, store, namespace, [item]))
+        return originals
+
     def _revise(self, repository, body, authority):
         p, operation, store, namespace = body["payload"], body["operation"], body["expected_store"], body["namespace"]
         procedure_id = p["procedure_id"]
+        display = p.get("display_metadata")
+        if display is not None:
+            validate_display_metadata(display)
         prior = repository.source(namespace, procedure_id)
         if operation in ("procedure.source.create", "procedure.source.import"):
             if prior is not None:
@@ -226,6 +271,10 @@ class ProcedureApplication:
                 _reject("version_conflict", "Procedure source head changed")
             mode, revision = source["source_mode"], source["source_version"] + 1
             originals, original_author = source["imported_document_refs"], source["provenance"]["asserted_original_author"]
+            replacement = p.get("originals")
+            if replacement is not None and replacement["choice"] == "replace":
+                originals = self._replacement_originals(repository, store, namespace, source, replacement)
+                original_author = replacement["asserted_original_author"]
         evidence = None
         state = "native" if mode == "native" else "unreconciled"
         if operation == "procedure.source.reconcile":
@@ -252,13 +301,18 @@ class ProcedureApplication:
         source_ref, raw = source_projection(store, record)
         if len(raw) > MAX_FILE_BYTES:
             _reject("malformed_request", "Procedure JSON-LD exceeds the retained document bound")
-        repository.append_source(record, repository.files.put(raw))
-        return self._summary(record, source_ref)
+        repository.append_source(record, repository.files.put(raw), display)
+        return self._summary(record, source_ref, repository=repository if body["schema"] in PROCEDURE_V2_SCHEMAS else None)
 
     @staticmethod
-    def _summary(source, ref):
-        return {**{key: source[key] for key in ("procedure_id", "source_version", "source_mode")},
-                "source_ref": ref, "reconciliation": source["provenance"]["reconciliation"]["state"]}
+    def _summary(source, ref, *, repository=None):
+        output = {**{key: source[key] for key in ("procedure_id", "source_version", "source_mode")},
+                  "source_ref": ref, "reconciliation": source["provenance"]["reconciliation"]["state"]}
+        if repository is not None:
+            output["display_metadata"] = repository.display_metadata(
+                source["namespace"], source["procedure_id"], source["source_version"])
+            output["recorded_at_ms"] = source["provenance"]["recorded_at_ms"]
+        return output
 
     @staticmethod
     def _projected_source(repository, store, row):
@@ -386,6 +440,87 @@ class ProcedureApplication:
             _reject("storage_unavailable", "Stored publication differs from its exact owner binding")
         return {"binding": binding, "binding_ref": binding_ref, "jsonld": json.loads(projection)}
 
+    def _query_v2(self, tx, repository, body, authority):
+        operation = body["operation"]
+        if operation == "procedure.source.catalog":
+            return self._page(repository, body, authority, wire_version=2)
+        if operation == "procedure.command.result.get":
+            return self._original_result(tx, body, authority)
+        p, store, namespace = body["payload"], body["expected_store"], body["namespace"]
+        procedure_id = p["procedure_id"]
+        source, reference, _ = self._get_source(repository, store, namespace, procedure_id, p["source_ref"])
+        if operation == "procedure.publication.list":
+            return self._publication_page(tx, repository, body, authority, reference)
+        return self._publication_eligibility(tx, repository, body, source, reference)
+
+    def _publication_page(self, tx, repository, body, authority, reference):
+        p, store, namespace = body["payload"], body["expected_store"], body["namespace"]
+        procedure_id, limit = p["procedure_id"], p["limit"]
+        key = namespace, procedure_id, reference["sha256"]
+        scope = {"store": store, "namespace": namespace, "procedure_id": procedure_id, "source_ref": reference,
+                 "operation": body["operation"], "viewer": authority.subject_id, "key": authority.key_id,
+                 "descriptor": authority.descriptor_fingerprint, "watermark": repository.publication_count(*key)}
+        after = self._cursor(p["cursor"], scope)
+        versions = repository.publication_versions(*key, after=after, limit=limit + 1)
+        rows = []
+        for version in versions[:limit]:
+            retained = repository.publication(version)
+            if retained is None:
+                _reject("storage_unavailable", "Procedure publication discovery lost its retained binding")
+            verified = self._publication_data(tx, repository, store, namespace, procedure_id, reference, retained[0]["pin"])
+            rows.append({"binding_ref": verified["binding_ref"], **{
+                name: verified["binding"][name] for name in ("pin", "manifest", "published_at_ms")}})
+        cursor = self._encode_cursor(scope, versions[limit - 1]) if len(versions) > limit else None
+        return {"procedure_id": procedure_id, "source_ref": reference, "rows": rows, "next_cursor": cursor}
+
+    def _publication_eligibility(self, tx, repository, body, source, reference):
+        p, store, namespace = body["payload"], body["expected_store"], body["namespace"]
+        procedure_id, pin = p["procedure_id"], p["pin"]
+        verified = self._publication_data(tx, repository, store, namespace, procedure_id, reference, pin)
+        if verified["binding_ref"] != p["binding_ref"]:
+            _reject("not_found", "The selected Procedure publication does not match its exact retained reference")
+        selection = self.publication_selection
+        selected = None if selection is None else selection.value
+        current, _ = repository.source(namespace, procedure_id)
+        selection_digest = None
+        if current["source_version"] != source["source_version"]:
+            eligibility = "source_superseded"
+        elif (selected is None or self.manifest_verifier is None or
+              selected["store"] != store or selected["source"]["namespace"] != namespace or
+              selected["source"]["procedure_id"] != procedure_id):
+            eligibility = "selection_unavailable"
+        else:
+            selection_digest = selection.digest
+            eligible = (selected["source"]["source_ref"] == reference
+                        and selected["manifest_sha256"] == verified["binding"]["manifest"]["content_hash"])
+            eligibility = "eligible" if eligible else "selection_mismatch"
+        return {"procedure_id": procedure_id, "source_ref": reference, "binding_ref": verified["binding_ref"],
+                "pin": pin, "eligibility": eligibility, "selection_digest": selection_digest, "observed_at_ms": self.clock()}
+
+    @staticmethod
+    def _original_result(tx, body, authority):
+        p, store, namespace = body["payload"], body["expected_store"], body["namespace"]
+        prior = tx.request_result(authority.subject_id, p["original_request_id"])
+        absent = {"status": "absent"}
+        if prior is None or prior.request_digest != p["original_request_digest"]:
+            return absent
+        committed = prior.response.value
+        validator = validate_wire if p["original_wire_version"] == 1 else validate_v2_wire
+        try:
+            validator(committed, "command_result")
+        except RuntimeClientError:
+            return absent
+        if (committed["operation"], committed["request_id"], committed["store"], committed["namespace"], committed["duplicate"]) != (
+                p["original_operation"], p["original_request_id"], store, namespace, False):
+            return absent
+        result = committed["result"]
+        source = result["binding"] if p["original_operation"] == "procedure.publish" else result
+        procedure_id = p["procedure_id"]
+        if (source["procedure_id"] != procedure_id
+                or source["source_ref"]["id"] != stable_iri(store, namespace, procedure_id)):
+            return absent
+        return {"status": "committed", "original_request_digest": prior.request_digest, "original_result": committed}
+
     @staticmethod
     def _source_file_refs(source):
         refs = [source["rendered_document_ref"]]
@@ -402,7 +537,7 @@ class ProcedureApplication:
             _reject("storage_unavailable", "Retained Procedure file length does not match its reference")
         return value
 
-    def _page(self, repository, body, authority):
+    def _page(self, repository, body, authority, *, wire_version=1):
         p, store, namespace = body["payload"], body["expected_store"], body["namespace"]
         procedure_id = p.get("procedure_id")
         if procedure_id is None:
@@ -415,13 +550,15 @@ class ProcedureApplication:
         scope = {"store": store, "namespace": namespace, "procedure_id": procedure_id, "operation": body["operation"],
                  "viewer": authority.subject_id, "key": authority.key_id, "descriptor": authority.descriptor_fingerprint,
                  "watermark": watermark}
+        if wire_version == 2:
+            scope["wire_version"] = 2
         after = self._cursor(p["cursor"], scope)
         arguments = {"namespace": namespace, "after": after, "limit": p["limit"] + 1}
         entries = repository.catalog(**arguments) if procedure_id is None else repository.history(procedure_id=procedure_id, **arguments)
         rows = []
         for entry in entries[:p["limit"]]:
             source, ref, _ = self._projected_source(repository, store, entry)
-            rows.append(self._summary(source, ref))
+            rows.append(self._summary(source, ref, repository=repository if wire_version == 2 else None))
         cursor = None
         if len(entries) > p["limit"]:
             cursor = self._encode_cursor(scope, rows[-1]["procedure_id" if procedure_id is None else "source_version"])
