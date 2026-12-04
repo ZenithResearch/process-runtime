@@ -23,7 +23,7 @@ def main(argv=None):
     clone.add_argument("--destination", required=True)
     descendant = sub.add_parser("descendant")
     descendant.add_argument("--destination", required=True)
-    for action in ("procedure-install", "procedure-files-restore"):
+    for action in ("procedure-install", "procedure-discovery-install", "procedure-files-restore"):
         procedure = sub.add_parser(action)
         procedure.add_argument("--expected-store", required=True, metavar="PRIVATE-EXPECTED-STORE-JSON")
     args = parser.parse_args(argv)
@@ -41,10 +41,12 @@ def main(argv=None):
             result = store.identity_recover()
         elif args.action == "clone":
             result = store.identity_clone(args.destination)
-        elif args.action in ("procedure-install", "procedure-files-restore"):
+        elif args.action.startswith("procedure-"):
             expected_store = read_private(args.expected_store)
             if args.action == "procedure-install":
                 store.install_procedures(expected_store=expected_store)
+            elif args.action == "procedure-discovery-install":
+                store.install_procedure_discovery(expected_store=expected_store)
             else:
                 store.restore_procedure_objects(expected_store=expected_store)
             result = {"schema": "runtime.procedure-file-admin-result.v1", "action": args.action, "store": expected_store}

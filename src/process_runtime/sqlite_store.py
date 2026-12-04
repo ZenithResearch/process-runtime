@@ -47,7 +47,8 @@ for table in ("owner_metadata", "handoff_retirement", "owner_identity_result", "
     for action in ("UPDATE", "DELETE"):
         FOUNDATION_STATEMENTS.append(f"CREATE TRIGGER immutable_{table}_{action.lower()} BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'immutable_record'); END")
 FOUNDATION_CHECKSUM = sha256("\n".join(FOUNDATION_STATEMENTS).encode())
-SUPPORTED_VERSIONS = (SCHEMA_VERSION, FOUNDATION_VERSION, procedures.PROCEDURE_VERSION, procedures.PHYSICAL_VERSION)
+SUPPORTED_VERSIONS = (SCHEMA_VERSION, FOUNDATION_VERSION, procedures.PROCEDURE_VERSION, procedures.PHYSICAL_VERSION,
+                      procedures.DISCOVERY_VERSION)
 
 
 def migration_history(version):
@@ -58,6 +59,8 @@ def migration_history(version):
         history.append((procedures.PROCEDURE_VERSION, procedures.CHECKSUM))
     if version >= procedures.PHYSICAL_VERSION:
         history.append((procedures.PHYSICAL_VERSION, procedures.PHYSICAL_CHECKSUM))
+    if version >= procedures.DISCOVERY_VERSION:
+        history.append((procedures.DISCOVERY_VERSION, procedures.DISCOVERY_CHECKSUM))
     return history
 
 
@@ -131,7 +134,8 @@ class SQLiteTransaction:
             return None
         if version >= procedures.PHYSICAL_VERSION and self._procedure_directory is None:
             raise DomainError("storage_unavailable", "Procedure object directory was not selected")
-        return procedures.ProcedureRepository(self._db, self._procedure_directory)
+        return procedures.ProcedureRepository(self._db, self._procedure_directory,
+                                              discovery=version >= procedures.DISCOVERY_VERSION)
 
     def get(self, kind: RecordKind, record_id: str) -> Record | None:
         kind = RecordKind(kind)
@@ -279,7 +283,7 @@ class SQLiteStore:
             self._expected_schema_version = self._db().execute("PRAGMA user_version").fetchone()[0]
             self._identity_initialized = True
             self.check_integrity()
-            if self._expected_schema_version == procedures.PHYSICAL_VERSION and not self._identity_admin:
+            if self._expected_schema_version >= procedures.PHYSICAL_VERSION and not self._identity_admin:
                 directory = ProcedureObjectDirectory(self.path, self._expected_metadata)
                 if directory.admit_existing():
                     self._settle_procedure_files(directory)
@@ -601,7 +605,7 @@ class SQLiteStore:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             procedures.verify_extension(db)
             directory = ProcedureObjectDirectory(self.path, metadata)
-            if version == procedures.PHYSICAL_VERSION:
+            if version >= procedures.PHYSICAL_VERSION:
                 if not directory.admit_existing():
                     raise DomainError("storage_unavailable", "Use explicit Procedure file restore for the current dataset")
                 self._settle_procedure_files(directory)
@@ -641,6 +645,59 @@ class SQLiteStore:
             self._procedure_directory = directory
             self._settle_procedure_files(directory)
 
+    def install_procedure_discovery(self, *, expected_store):
+        """Explicit, activation-bound extension of the existing physical Procedure store."""
+        from .procedures import ProcedureApplication
+
+        with self._mutex:
+            metadata = self._procedure_target(expected_store)
+            db = self._db()
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version < procedures.PHYSICAL_VERSION:
+                raise DomainError("not_ready", "Install physical Procedure storage before discovery")
+            procedures.verify_extension(db)
+            procedures.verify_index(db)
+            directory = ProcedureObjectDirectory(self.path, metadata)
+            if not directory.admit_existing():
+                raise DomainError("storage_unavailable", "Restore physical Procedure files before installing discovery")
+            self._settle_procedure_files(directory)
+            if version == procedures.DISCOVERY_VERSION:
+                self._procedure_directory = directory
+                return
+
+            db.execute("BEGIN IMMEDIATE")
+            tx = SQLiteTransaction(db, self._guard, directory)
+            try:
+                self._guard()
+                repository = procedures.ProcedureRepository(self._db, directory)
+                for statement in procedures.DISCOVERY_STATEMENTS:
+                    db.execute(statement)
+                for binding in repository.legacy_publications():
+                    namespace, procedure_id = binding["namespace"], binding["procedure_id"]
+                    _, reference, _ = ProcedureApplication._get_source(
+                        repository, expected_store, namespace, procedure_id, binding["source_ref"])
+                    verified = ProcedureApplication._publication_data(
+                        tx, repository, expected_store, namespace, procedure_id, reference, binding["pin"])
+                    repository.index_publication(verified["binding"])
+                db.execute("INSERT INTO migration_journal VALUES (?,?)",
+                           (procedures.DISCOVERY_VERSION, procedures.DISCOVERY_CHECKSUM))
+                db.execute(f"PRAGMA user_version={procedures.DISCOVERY_VERSION}")
+                procedures.verify_extension(db)
+                procedures.verify_index(db)
+                self._physical_guard()
+                identity.guard(self.path, metadata, self.activation_path)
+                directory.check_directory()
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            finally:
+                tx._active = False
+                if db.execute("PRAGMA user_version").fetchone()[0] == procedures.DISCOVERY_VERSION:
+                    self._expected_schema_version = procedures.DISCOVERY_VERSION
+                    self._procedure_directory = directory
+
     @staticmethod
     def _index_legacy_manifests(db, repository):
         import base64
@@ -665,7 +722,7 @@ class SQLiteStore:
         with self._mutex:
             metadata = self._procedure_target(expected_store)
             db = self._db()
-            if db.execute("PRAGMA user_version").fetchone()[0] != procedures.PHYSICAL_VERSION:
+            if db.execute("PRAGMA user_version").fetchone()[0] < procedures.PHYSICAL_VERSION:
                 raise DomainError("not_ready", "Procedure physical file storage is not initialized")
             procedures.verify_extension(db)
             procedures.verify_index(db)

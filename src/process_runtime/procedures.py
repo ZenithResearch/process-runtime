@@ -260,14 +260,16 @@ class ProcedureApplication:
         return {**{key: source[key] for key in ("procedure_id", "source_version", "source_mode")},
                 "source_ref": ref, "reconciliation": source["provenance"]["reconciliation"]["state"]}
 
-    def _projected_source(self, repository, store, row):
+    @staticmethod
+    def _projected_source(repository, store, row):
         source, stored_hash = row
         reference, raw = source_projection(store, source)
         if reference["sha256"] != stored_hash or repository.files.get(stored_hash) != raw:
             _reject("storage_unavailable", "Retained Procedure projection differs from the exact source")
         return source, reference, raw
 
-    def _get_source(self, repository, store, namespace, procedure_id, expected):
+    @classmethod
+    def _get_source(cls, repository, store, namespace, procedure_id, expected):
         stable = stable_iri(store, namespace, procedure_id)
         match = re.fullmatch(re.escape(stable) + r":v([1-9][0-9]{0,15})", expected["revisionId"])
         if expected["id"] != stable or match is None or int(match[1]) > 2**53 - 1:
@@ -275,7 +277,7 @@ class ProcedureApplication:
         row = repository.source_revision(namespace, procedure_id, int(match[1]))
         if row is None:
             _reject("not_found", "Procedure source is absent in this scope")
-        source, reference, raw = self._projected_source(repository, store, row)
+        source, reference, raw = cls._projected_source(repository, store, row)
         if reference != expected:
             _reject("not_found", "Procedure source does not match the complete retained reference")
         return source, reference, raw
@@ -360,19 +362,23 @@ class ProcedureApplication:
                 _reject("not_found", "Procedure file is absent in this source revision")
             value = self._read_file(repository, requested)
             return {"artifact": requested, "content_base64": base64.b64encode(value).decode("ascii")}
-        retained = repository.publication(p["pin"]["process_version"])
+        return self._publication_data(tx, repository, store, namespace, p["procedure_id"], reference, p["pin"])
+
+    @classmethod
+    def _publication_data(cls, tx, repository, store, namespace, procedure_id, reference, pin):
+        retained = repository.publication(pin["process_version"])
         if retained is None:
             _reject("not_found", "No publication exists for this exact source and executable pin")
         binding, file_hash = retained
         if (binding["namespace"], binding["procedure_id"], binding["source_ref"], binding["pin"]) != (
-                namespace, p["procedure_id"], reference, p["pin"]):
+                namespace, procedure_id, reference, pin):
             _reject("not_found", "No publication exists for this exact source and executable pin")
-        version = load(tx, RecordKind.PROCESS_VERSION, p["pin"]["process_version"]).value.value
+        version = load(tx, RecordKind.PROCESS_VERSION, pin["process_version"]).value.value
         if (version["pin"] != binding["pin"] or Snapshot.of(version["compiled"]).digest != binding["pin"]["compilation_hash"]
                 or version["source_revision"] != binding["draft_revision"]
                 or Snapshot.of(version["source_draft"]).digest != binding["draft_sha256"]):
             _reject("storage_unavailable", "Stored publication lost its executable or draft binding")
-        raw = self._manifest_bytes(tx, binding["manifest"])
+        raw = cls._manifest_bytes(tx, binding["manifest"])
         if repository.physical and repository.read_manifest(binding) != raw:
             _reject("storage_unavailable", "Physical Procedure manifest differs from its retained Runtime artifact")
         binding_ref, projection = publication_projection(store, binding)

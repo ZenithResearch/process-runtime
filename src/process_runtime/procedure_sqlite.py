@@ -8,6 +8,7 @@ from .procedure_files import ProcedureObjectDirectory
 
 PROCEDURE_VERSION = 3
 PHYSICAL_VERSION = 4
+DISCOVERY_VERSION = 5
 TABLES = ("procedure_file", "procedure_revision", "procedure_publication")
 STATEMENTS = [
     "CREATE TABLE procedure_file (sha256 TEXT PRIMARY KEY, body_base64 TEXT NOT NULL)",
@@ -33,6 +34,31 @@ for table in PHYSICAL_TABLES:
         PHYSICAL_STATEMENTS.append(f"CREATE TRIGGER immutable_{table}_{action.lower()} BEFORE {action} ON {table} "
                                    "BEGIN SELECT RAISE(ABORT,'immutable_record'); END")
 PHYSICAL_CHECKSUM = sha256("\n".join(PHYSICAL_STATEMENTS).encode())
+DISCOVERY_TABLES = ("procedure_display_metadata", "procedure_publication_index")
+DISCOVERY_STATEMENTS = [
+    "CREATE TABLE procedure_display_metadata (namespace TEXT NOT NULL, procedure_id TEXT NOT NULL, revision INTEGER NOT NULL, "
+    "body TEXT NOT NULL, body_hash TEXT NOT NULL, PRIMARY KEY(namespace,procedure_id,revision), "
+    "FOREIGN KEY(namespace,procedure_id,revision) REFERENCES procedure_revision(namespace,procedure_id,revision))",
+    "CREATE TABLE procedure_publication_index (namespace TEXT NOT NULL, procedure_id TEXT NOT NULL, "
+    "source_file_hash TEXT NOT NULL REFERENCES procedure_object_file(sha256), "
+    "version_id TEXT NOT NULL UNIQUE REFERENCES procedure_publication(version_id), "
+    "PRIMARY KEY(namespace,procedure_id,source_file_hash,version_id))",
+    "CREATE INDEX procedure_revision_exact_source ON procedure_revision(namespace,procedure_id,file_hash)",
+]
+for table in DISCOVERY_TABLES:
+    for action in ("UPDATE", "DELETE"):
+        DISCOVERY_STATEMENTS.append(f"CREATE TRIGGER immutable_{table}_{action.lower()} BEFORE {action} ON {table} "
+                                    "BEGIN SELECT RAISE(ABORT,'immutable_record'); END")
+DISCOVERY_CHECKSUM = sha256("\n".join(DISCOVERY_STATEMENTS).encode())
+
+
+def validate_display_metadata(value, *, code="malformed_request"):
+    if (type(value) is not dict or set(value) not in ({"title"}, {"title", "summary"})
+            or type(value["title"]) is not str or not 1 <= len(value["title"]) <= 120
+            or not value["title"].isprintable() or value["title"].strip() != value["title"]
+            or ("summary" in value and (type(value["summary"]) is not str or len(value["summary"]) > 1000))):
+        raise DomainError(code, "Procedure display metadata has an unsupported shape")
+    return value
 
 
 def _checked(body, expected_hash):
@@ -48,6 +74,8 @@ def verify_extension(db):
     statements = STATEMENTS if version >= PROCEDURE_VERSION else []
     if version >= PHYSICAL_VERSION:
         statements = [*statements, *PHYSICAL_STATEMENTS]
+    if version >= DISCOVERY_VERSION:
+        statements = [*statements, *DISCOVERY_STATEMENTS]
     expected = {sql.split(" ")[2]: sql for sql in statements}
     selected = db.execute(
         "SELECT name,sql FROM sqlite_schema WHERE name LIKE 'procedure_%' OR name LIKE 'immutable_procedure_%'"
@@ -57,7 +85,8 @@ def verify_extension(db):
 
 
 def verify_index(db):
-    if db.execute("PRAGMA user_version").fetchone()[0] < PHYSICAL_VERSION:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version < PHYSICAL_VERSION:
         return
     missing_object = db.execute(
         "SELECT 1 FROM procedure_file f LEFT JOIN procedure_object_file p ON p.sha256=f.sha256 "
@@ -69,6 +98,27 @@ def verify_index(db):
     ).fetchone()
     if missing_object or missing_manifest:
         raise DomainError("storage_unavailable", "Procedure backup inventory lacks its exact physical file pointers")
+    if version < DISCOVERY_VERSION:
+        return
+    for table in DISCOVERY_TABLES:
+        if db.execute(f"PRAGMA foreign_key_check({table})").fetchone() is not None:
+            raise DomainError("storage_unavailable", "Procedure discovery points outside retained owner records")
+    for body, checksum in db.execute("SELECT body,body_hash FROM procedure_display_metadata"):
+        validate_display_metadata(_checked(body, checksum), code="storage_unavailable")
+    for row in db.execute(
+            "SELECT b.body,b.body_hash,b.version_id,i.namespace,i.procedure_id,i.source_file_hash FROM procedure_publication b "
+            "LEFT JOIN procedure_publication_index i ON i.version_id=b.version_id"):
+        body, checksum, version_id, *target = row
+        binding = _checked(body, checksum)
+        try:
+            expected = [binding["namespace"], binding["procedure_id"], binding["source_ref"]["sha256"]]
+            expected_version = binding["pin"]["process_version"]
+        except (KeyError, TypeError) as exc:
+            raise DomainError("storage_unavailable", "Stored Procedure publication is malformed") from exc
+        if (target != expected or expected_version != version_id
+                or db.execute("SELECT 1 FROM procedure_revision WHERE namespace=? AND procedure_id=? AND file_hash=?",
+                              target).fetchone() is None):
+            raise DomainError("storage_unavailable", "Procedure publication index differs from its exact source binding")
 
 
 def committed_file(db, content_hash):
@@ -147,9 +197,10 @@ class ProcedureFiles:
 
 class ProcedureRepository:
     """Only the active SQLite owner transaction supplies this adapter's connection."""
-    def __init__(self, connection, directory=None):
+    def __init__(self, connection, directory=None, *, discovery=False):
         self._db = connection
         self.files = ProcedureFiles(connection, directory)
+        self.discovery = discovery
 
     @property
     def physical(self):
@@ -178,12 +229,30 @@ class ProcedureRepository:
         ).fetchone()
         return self._source_row(row, namespace, procedure_id)
 
-    def append_source(self, body, projection_hash):
+    def display_metadata(self, namespace, procedure_id, revision):
+        if not self.discovery:
+            return None
+        row = self._db().execute(
+            "SELECT body,body_hash FROM procedure_display_metadata WHERE namespace=? AND procedure_id=? AND revision=?",
+            (namespace, procedure_id, revision)).fetchone()
+        return validate_display_metadata(_checked(*row), code="storage_unavailable") if row else None
+
+    def append_source(self, body, projection_hash, display_metadata=None):
         snapshot = Snapshot.of(body)
+        key = (body["namespace"], body["procedure_id"], body["source_version"])
+        if display_metadata is not None:
+            if not self.discovery:
+                raise DomainError("not_ready", "Procedure display metadata requires the reviewed discovery migration")
+            validate_display_metadata(display_metadata)
+        elif self.discovery and key[2] > 1:
+            display_metadata = self.display_metadata(key[0], key[1], key[2] - 1)
         try:
             self._db().execute("INSERT INTO procedure_revision VALUES (?,?,?,?,?,?)",
-                               (body["namespace"], body["procedure_id"], body["source_version"],
-                                snapshot.text, snapshot.digest, projection_hash))
+                               (*key, snapshot.text, snapshot.digest, projection_hash))
+            if display_metadata is not None:
+                display = Snapshot.of(display_metadata)
+                self._db().execute("INSERT INTO procedure_display_metadata VALUES (?,?,?,?,?)",
+                                   (*key, display.text, display.digest))
         except sqlite3.IntegrityError as exc:
             raise DomainError("version_conflict", "Procedure source revision already exists") from exc
 
@@ -213,6 +282,8 @@ class ProcedureRepository:
                                (body["pin"]["process_version"], snapshot.text, snapshot.digest, projection_hash))
             if self.physical:
                 self.bind_manifest(body, manifest)
+            if self.discovery:
+                self.index_publication(body)
         except sqlite3.IntegrityError as exc:
             raise DomainError("version_conflict", "Procedure publication version already exists") from exc
 
@@ -239,6 +310,22 @@ class ProcedureRepository:
     def legacy_publications(self):
         for version_id, in self._db().execute("SELECT version_id FROM procedure_publication ORDER BY version_id"):
             yield self.publication(version_id)[0]
+
+    def index_publication(self, binding):
+        self._db().execute("INSERT INTO procedure_publication_index VALUES (?,?,?,?)",
+                           (binding["namespace"], binding["procedure_id"], binding["source_ref"]["sha256"],
+                            binding["pin"]["process_version"]))
+
+    def publication_count(self, namespace, procedure_id, source_file_hash):
+        return self._db().execute(
+            "SELECT count(*) FROM procedure_publication_index WHERE namespace=? AND procedure_id=? AND source_file_hash=?",
+            (namespace, procedure_id, source_file_hash)).fetchone()[0]
+
+    def publication_versions(self, namespace, procedure_id, source_file_hash, *, after, limit):
+        return tuple(value for value, in self._db().execute(
+            "SELECT version_id FROM procedure_publication_index WHERE namespace=? AND procedure_id=? "
+            "AND source_file_hash=? AND version_id>? ORDER BY version_id LIMIT ?",
+            (namespace, procedure_id, source_file_hash, after or "", limit)))
 
     def publication(self, version_id):
         row = self._db().execute("SELECT body,body_hash,file_hash FROM procedure_publication WHERE version_id=?",

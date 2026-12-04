@@ -64,6 +64,15 @@ existing schema and Runtime v1 transport. Runtime versions predating the physica
 file guard reject migration 4. Procedure writes require migration 4 and its
 admitted directory.
 
+A later discovery channel uses a separately reviewed owner extension of
+physical storage. To install its compatible layout after reviewing the exact
+owner target, run `identity_cli procedure-discovery-install` with the same
+`--expected-store` file. Migration 5 verifies existing publication bindings
+before indexing them. It adds an immutable companion for per-revision display
+metadata and leaves retained v1 source, publication and result bytes intact.
+The original v1 capabilities and routes use either physical layout. Earlier
+Runtime servers reject layout 5.
+
 An explicit deployment composition supplies a `ProcedureApplication` to
 `make_server(runtime, procedures=application)`. It must supply a qualified
 Procedure authority verifier. The separate operation and resource scopes are

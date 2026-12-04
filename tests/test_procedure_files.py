@@ -47,6 +47,52 @@ class PhysicalProcedureFilesTests(unittest.TestCase):
         command = self.f.request("procedure.publish", payload, command=True)
         return command, self.f.app.execute(command, fixtures.proof(command))
 
+    def test_reviewed_discovery_migration_backfills_and_preserves_v1_reads_and_results(self):
+        command, result = self.publish()
+        published = result["result"]
+        binding = published["binding"]
+        source_ref = binding["source_ref"]
+        params = {key: binding[key] for key in ("procedure_id", "source_ref", "pin")}
+        self.assertEqual(self.f.store._db().execute("PRAGMA user_version").fetchone(), (4,))
+        before = {name: (self.directory / name).read_bytes() for name in self.files()}
+        self.f.rejected("identity_mismatch", self.f.store.install_procedure_discovery,
+                        expected_store={**self.f.identity, "activation_id": str(uuid4())})
+        self.f.store.install_procedure_discovery(expected_store=self.f.identity)
+        self.f.store.install_procedure_discovery(expected_store=self.f.identity)
+        self.f.store.install_procedures(expected_store=self.f.identity)
+        self.f.store.close()
+        self.f.reopen()
+        self.assertEqual(self.f.store._db().execute("PRAGMA user_version").fetchone(), (5,))
+        self.assertEqual({name: (self.directory / name).read_bytes() for name in self.files()}, before)
+        self.assertEqual(self.f.read("procedure.publication.get", params), published)
+        self.assertEqual(self.f.app.execute(command, fixtures.proof(command)), {**result, "duplicate": True})
+
+        next_pin = self.f.prepare_publication(source_ref, version="review-v2", expected_version=2)
+        self.f.command("procedure.publish", next_pin)
+        with self.f.store.transaction() as tx:
+            repository = tx.procedure_repository()
+            self.assertTrue(repository.discovery)
+            self.assertEqual(repository.publication_versions("owned", "review", source_ref["sha256"], after=None, limit=25),
+                             ("review-v1", "review-v2"))
+            self.assertIsNone(repository.display_metadata("owned", "review", 2))
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.f.store._db().execute("DELETE FROM procedure_publication_index WHERE version_id='review-v1'")
+
+    def test_unverified_publication_rolls_back_discovery_layout_and_index(self):
+        _, result = self.publish()
+        reference = result["result"]["binding_ref"]
+        target = self.directory / (reference["sha256"] + ".blob")
+        exact = target.read_bytes()
+        target.unlink()
+        self.f.rejected("storage_unavailable", self.f.store.install_procedure_discovery, expected_store=self.f.identity)
+        database = self.f.store._db()
+        self.assertEqual(database.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertFalse(database.execute("SELECT 1 FROM sqlite_schema WHERE name='procedure_publication_index'").fetchone())
+        self.assertFalse(database.execute("SELECT 1 FROM migration_journal WHERE version=5").fetchone())
+        self.f.store.restore_procedure_objects(expected_store=self.f.identity)
+        self.assertEqual(target.read_bytes(), exact)
+        self.f.store.install_procedure_discovery(expected_store=self.f.identity)
+
     def child(self, text, *, status, content=None):
         self.f.store.close()
         result = subprocess.run([sys.executable, "-B", "-c", text, str(self.f.path)],
