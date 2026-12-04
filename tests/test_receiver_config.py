@@ -35,6 +35,7 @@ def public_policy(fixture, *, start=999000, end=1200000, requests=None):
     for item in bodies:
         permission=asdict(PermissionRule('synthetic-subject',operation_name(item),resource_for(item),'allow',start,end,key_id='synthetic-holder'))
         permission.pop('owner_runtime_store')
+        permission.pop('procedure_recovery_operation')
         permissions.append(permission)
     return {'schema': POLICY_SCHEMA, 'audience': DEFAULT_AUDIENCE, 'keys': [asdict(key)],
             'descriptors': [{'operation': operation_name(item), 'fingerprint': 'a'*64, 'handler_id': 'runtime-v1'} for item in bodies],
@@ -161,6 +162,7 @@ class ReceiverConfigurationTests(unittest.TestCase):
         duplicate=deepcopy(self.policy);duplicate['descriptors'].append(duplicate['descriptors'][0]);variants.append(duplicate)
         invalid=deepcopy(self.policy);invalid['permissions'][0]['resource']='runs/*';variants.append(invalid)
         invalid=deepcopy(self.policy);invalid['permissions'][0]['not_after_ms']=True;variants.append(invalid)
+        invalid=deepcopy(self.policy);invalid['permissions'][0]['procedure_recovery_operation']=None;variants.append(invalid)
         invalid=deepcopy(self.policy);invalid['keys'][0]['not_after']=True;variants.append(invalid)
         for changed in variants:
             write(self.policy_file,changed)
