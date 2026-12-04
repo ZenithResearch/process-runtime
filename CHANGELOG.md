@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Expose read-only inspection of reviewed Frank package pins through the Runtime SDK — owner consumers can qualify the same deployment without importing Runtime implementation.
 - Compose the exact reviewed Frank assembler with its pinned manifest verifier — preserve verifier identity across isolated Case proposal assembly without changing Procedure publication selections.
 - Add a separately scoped exact Runtime version detail read — qualify Service executable evidence without broadening the topology route.
 - Add an independently admitted Procedure v2 channel — author display metadata, amend imported originals, discover verified publications and recover exact results while retaining v1 resources and readers.

@@ -246,7 +246,7 @@ class ProcedureStartup(_StartupFixture):
         verifier = self.configure_candidate_catalog()
         write(self.procedure_config, {"schema": CONFIG_SCHEMA, "expected_store": owner.identity,
                                       "publication": None})
-        with patch("process_runtime.procedure_composition.metadata.distribution",
+        with patch("process_runtime_client.procedure_review_selection.metadata.distribution",
                    side_effect=AssertionError("Source-only setup does not import Frank")):
             composition = load_procedure_composition(self.procedure_config, verifier)
             app = composition.bind(owner.store)

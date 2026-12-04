@@ -24,6 +24,7 @@ from process_runtime.procedure_composition import (
 )
 from process_runtime.procedure_profile import MANIFEST
 from process_runtime.procedures import ProcedureApplication
+from process_runtime_client.procedure_review_selection import verified_role_selection
 from process_runtime.receiver_config import load_receiver_configuration
 from test_procedure_composition import _StartupFixture, write
 import test_procedures as fixture
@@ -61,6 +62,14 @@ class InstalledFrankProcedureStartup(_StartupFixture):
         }
         self.config = {"schema": CONFIG_SCHEMA, "expected_store": self.owner.identity, "publication": self.publication}
 
+    def test_sdk_role_selection_reads_the_exact_installed_pins(self):
+        self.assertEqual(verified_role_selection(self.publication, self.owner.identity),
+                         {"fixture-adapter": frozenset({"reviewer"})})
+        wrong = {**self.selection, "package_files": {**self.selection["package_files"],
+                                                    "frank_executor/model.py": "f" * 64}}
+        with self.assertRaises(ValueError):
+            verified_role_selection({**self.publication, "frank": wrong}, self.owner.identity)
+
     def test_reviewed_case_assembler_shares_the_exact_private_manifest_class(self):
         distribution = metadata.distribution(FRANK_DISTRIBUTION)
         assembler_files = set(composition.FRANK_ASSEMBLER_FILES.values())
@@ -94,7 +103,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
             with self.subTest(field=field), self.assertRaises(ProcedureConfigurationError):
                 _load_frank({**self.selection, field: bad})
         loaded = metadata.distribution
-        with patch("process_runtime.procedure_composition.metadata.distribution",
+        with patch("process_runtime_client.procedure_review_selection.metadata.distribution",
                    side_effect=metadata.PackageNotFoundError(FRANK_DISTRIBUTION)):
             with self.assertRaisesRegex(ProcedureConfigurationError, "Frank Procedure verifier is unavailable"):
                 _load_frank(self.selection)
@@ -127,7 +136,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
 
         before = set(sys.modules)
         with (
-            patch.object(composition.metadata, "distribution", return_value=installed),
+            patch.object(metadata, "distribution", return_value=installed),
             patch.object(sys, "path", [str(selected), *sys.path]),
             patch.object(SourceFileLoader, "get_code", no_cache_loader),
         ):
@@ -143,7 +152,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
         # Selection still witnesses the exact copy, while normal imports would
         # now resolve to the independently installed original package.
         self.assertNotIn(str(selected), sys.path)
-        with patch.object(composition.metadata, "distribution", return_value=installed):
+        with patch.object(metadata, "distribution", return_value=installed):
             with self.assertRaisesRegex(ProcedureConfigurationError, "modules differ from the installed selection"):
                 _load_frank(self.selection)
 
@@ -160,7 +169,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
 
         real_lstat = Path.lstat
         with (
-            patch.object(composition.metadata, "distribution", return_value=installed),
+            patch.object(metadata, "distribution", return_value=installed),
             patch.object(sys, "path", [str(selected), *sys.path]),
             patch.object(Path, "lstat", replaced_before_lstat),
         ):
@@ -186,7 +195,7 @@ class InstalledFrankProcedureStartup(_StartupFixture):
             return old_compile(raw, path, *args, **kwargs)
 
         with (
-            patch.object(composition.metadata, "distribution", return_value=installed),
+            patch.object(metadata, "distribution", return_value=installed),
             patch.object(sys, "path", [str(selected), *sys.path]),
             patch.object(composition, "_execute_frank_sources", side_effect=change_path_after_capture),
             patch.object(builtins, "compile", side_effect=record_compile),
