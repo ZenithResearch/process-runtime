@@ -53,6 +53,24 @@ def expect(record, version):
         raise DomainError("version_conflict", "The supplied version is no longer current")
 
 
+def prepare_publication(tx, *, process_id, expected_version, draft_revision, version_id, now):
+    source = load(tx, K.PROCESS_DEFINITION, process_id)
+    expect(source, expected_version)
+    raw = source.value.value
+    definition = ProcessDefinition(process_id, raw["revision"], Snapshot.of(raw["draft"]), Snapshot.of(raw["provenance"]))
+    version = publish(definition, expected_revision=draft_revision, version_id=version_id,
+                      ordinal=raw["last_ordinal"] + 1, published_at_ms=now)
+    data = {"pin": asdict(ProcessPin.of(version)), "ordinal": version.ordinal,
+            "source_revision": version.source_revision, "published_at_ms": now,
+            "compiled": version.compiled.snapshot.value, "source_draft": raw["draft"], "provenance": raw["provenance"]}
+    return source, data
+
+
+def commit_publication(tx, source, data):
+    insert(tx, K.PROCESS_VERSION, data["pin"]["process_version"], data)
+    return update(tx, source, last_ordinal=data["ordinal"], active_version=data["pin"]).version
+
+
 def records(tx, kind):
     after = None
     while True:
@@ -192,18 +210,9 @@ class Runtime:
                                 draft=p["draft"], provenance=p["provenance"])
             return record.value.value, record.version, "process.draft_updated"
         if op == "process.publish":
-            source = load(tx, K.PROCESS_DEFINITION, p["process_id"])
-            expect(source, expected)
-            raw = source.value.value
-            definition = ProcessDefinition(p["process_id"], raw["revision"], Snapshot.of(raw["draft"]), Snapshot.of(raw["provenance"]))
-            version = publish(definition, expected_revision=p["draft_revision"], version_id=p["version_id"],
-                              ordinal=raw["last_ordinal"] + 1, published_at_ms=now)
-            data = {"pin": asdict(ProcessPin.of(version)), "ordinal": version.ordinal,
-                    "source_revision": version.source_revision, "published_at_ms": now,
-                    "compiled": version.compiled.snapshot.value, "source_draft": raw["draft"], "provenance": raw["provenance"]}
-            insert(tx, K.PROCESS_VERSION, version.version_id, data)
-            updated = update(tx, source, last_ordinal=version.ordinal, active_version=data["pin"])
-            return data, updated.version, "process.published"
+            source, data = prepare_publication(tx, process_id=p["process_id"], expected_version=expected,
+                                               draft_revision=p["draft_revision"], version_id=p["version_id"], now=now)
+            return data, commit_publication(tx, source, data), "process.published"
         if op == "run.create":
             if expected is not None:
                 raise DomainError("version_conflict", "New runs require an empty precondition")
@@ -214,6 +223,11 @@ class Runtime:
                 raise DomainError("version_conflict", "New handoffs require an empty precondition")
             key = stable_id("inbox-", {"source": p["source"], "event_id": p["event_id"]})
             digest = Snapshot.of(p).digest
+            retired = tx.retirement(key)
+            if retired is not None:
+                if retired["payload_digest"] != digest:
+                    raise DomainError("idempotency_conflict", "Retired source event content changed")
+                raise DomainError("not_ready", "Source event was durably retired before admission")
             prior = tx.get(K.INBOX, key)
             if prior:
                 if prior.value.value["digest"] != digest:
@@ -285,6 +299,13 @@ class Runtime:
         compiled = self._version(tx, pin)["compiled"]
         values = validate_values(inputs, compiled["inputs"])
         self._artifacts(tx, values.value, compiled["inputs"])
+        repository = tx.procedure_repository() if hasattr(tx, "procedure_repository") else None
+        publication = repository.publication(pin["process_version"]) if repository else None
+        if publication is not None:
+            binding, _ = publication
+            if binding["pin"] != pin or values.value.get(binding["manifest_input"]) != binding["manifest"]:
+                raise DomainError("incompatible_version", "Run input differs from the exact published procedure manifest")
+            repository.read_manifest(binding)
         record = insert(tx, K.PROCESS_RUN, run_id, {"run_id": run_id, "pin": pin, "inputs": values.value,
                          "state": "pending", "source_ref": source_ref, "created_at_ms": now})
         for step in compiled["steps"]:
@@ -641,3 +662,226 @@ class Runtime:
             else:
                 raise DomainError("unsupported_contract", "Unknown runtime query")
         return {"schema": "runtime.query-result.v1", "operation": op, "data": data}
+
+    @staticmethod
+    def _effect_journal(tx, run_id):
+        """Reconcile mutable effect rows against their immutable expected history."""
+        effects, active = {}, set()
+        for snapshot in tx.run_events(run_id):
+            event = snapshot.value
+            validate(event, "event")
+            kind, data = event["kind"], event["data"]
+            if kind == "attempt.claimed":
+                active.add(data["attempt_id"])
+            elif kind in ("attempt.completed", "attempt.failed", "attempt.released", "attempt.expired"):
+                if kind == "attempt.expired":
+                    for value in effects.values():
+                        if value["attempt_id"] == data["attempt_id"] and value["state"] in ("dispatched", "acknowledged"):
+                            value["state"] = "unknown"
+                active.discard(data["attempt_id"])
+            elif kind == "run.cancelled":
+                for value in effects.values():
+                    if value["attempt_id"] in active and value["state"] in ("dispatched", "acknowledged"):
+                        value["state"] = "unknown"
+                active.clear()
+            elif kind in ("effect.intent", "effect.dispatched", "effect.observed", "effect.resolved"):
+                keys = ("effect_id", "run_id", "step_id", "attempt_id", "fence", "state")
+                if any(key not in data for key in keys):
+                    raise DomainError("storage_unavailable", "Effect journal lacks exact execution binding")
+                value = {key:data[key] for key in keys}
+                prior = effects.get(value["effect_id"])
+                if kind == "effect.intent":
+                    if prior is None:
+                        if value["state"] != "intent" or value["attempt_id"] not in active:
+                            raise DomainError("storage_unavailable", "Effect journal lacks its admitted intent")
+                        effects[value["effect_id"]] = value
+                    elif value != prior:
+                        raise DomainError("storage_unavailable", "Repeated effect intent changes immutable history")
+                else:
+                    if prior is None or any(value[k] != prior[k] for k in keys if k != "state"):
+                        raise DomainError("storage_unavailable", "Effect observation lacks its original intent")
+                    if kind == "effect.dispatched":
+                        legal = prior["state"] == "intent" and value["state"] == "dispatched"
+                    else:
+                        legal = prior["state"] in ("dispatched", "acknowledged", "unknown") and value["state"] in (
+                            ("succeeded", "failed") if kind == "effect.resolved" else ("acknowledged", "succeeded", "failed", "unknown"))
+                    if not legal:
+                        raise DomainError("storage_unavailable", "Effect journal contains an impossible state transition")
+                    effects[value["effect_id"]] = value
+        return effects
+
+    def owner_query(self, query: dict, evidence: bytes | None = None) -> dict:
+        """A whole-run read is one permission, never per-effect filtered evidence."""
+        from . import owner_contracts
+        snapshot = owner_contracts.validate(query)
+        query = snapshot.value
+        if query["schema"] not in (owner_contracts.STORE_SCHEMA, owner_contracts.QUERY_SCHEMA):
+            raise DomainError("unsupported_contract", "Expected an owner query")
+        with self.store.transaction() as tx:
+            authority = self._authority(snapshot, evidence, self.clock())
+            from .authority import authorize_binding
+            authorize_binding(authority, snapshot, now_ms=self.clock(), allow_local_dev=self.allow_local_dev, expected_audience=self.audience)
+            tx.admit_replay(subject_id=authority.subject_id, session_id=authority.session_id, opcode=authority.opcode,
+                            nonce=authority.nonce, expires_at_ms=authority.expires_at_ms)
+            info = tx.store_info(query["request_id"], query["expected_store"])
+            if query["operation"] == "store.describe":
+                return info
+            p = query["payload"]
+            if query["operation"] in ("version.graph", "run.observation"):
+                from .owner_observation import observe
+                return observe(tx, query, info, self.clock())
+            if query["operation"] == "handoff.inspect":
+                key = stable_id("inbox-", {"source":p["source"], "event_id":p["event_id"]})
+                admitted, retired = tx.get(K.INBOX, key), tx.retirement(key)
+                if admitted is not None and retired is not None:
+                    raise DomainError("storage_unavailable", "Handoff has contradictory durable dispositions")
+                data = {**p, "store":{k:info[k] for k in ("store_id", "dataset_epoch", "activation_id")}, "disposition":"not_admitted"}
+                if retired is not None and retired["payload_digest"] != p["payload_digest"]:
+                    raise DomainError("idempotency_conflict", "Retired handoff content differs")
+                if admitted is not None:
+                    old = admitted.value.value
+                    if (old["source"] != p["source"] or old["event_id"] != p["event_id"] or old["digest"] != p["payload_digest"]):
+                        raise DomainError("idempotency_conflict", "Admitted handoff content differs")
+                    if Snapshot.of(old["event"]).digest != old["digest"]:
+                        raise DomainError("storage_unavailable", "Admitted handoff lost its exact content binding")
+                    run = load(tx, K.PROCESS_RUN, old["run_id"])
+                    if (run.record_id != stable_id("handoff-", {"source":p["source"], "event_id":p["event_id"]})
+                            or run.value.value["pin"] != old["event"]["pin"] or run.value.value.get("source_ref") != "handoff:" + key):
+                        raise DomainError("storage_unavailable", "Handoff run no longer matches original admission")
+                    data.update(disposition="admitted",run_id=run.record_id,run_version=run.version,pin=run.value.value["pin"])
+                # Absence is an observation only. In particular, this read does
+                # not expose/create a retirement receipt or block a later send.
+                return {"schema":"owner.runtime-query-result.v1", "request_id":query["request_id"], "operation":query["operation"], "data":data}
+            run = load(tx, K.PROCESS_RUN, p["run_id"])
+            expect(run, p["expected_run_version"])
+            attempts = [r.value.value for r in records(tx, K.ATTEMPT) if r.value.value["run_id"] == run.record_id]
+            steps = [r.value.value for r in records(tx, K.STEP_RUN) if r.value.value["run_id"] == run.record_id]
+            attempt_map = {a["attempt_id"]: a for a in attempts}
+            effects = [r.value.value for r in records(tx, K.EFFECT)
+                       if r.value.value["run_id"] == run.record_id or r.value.value["attempt_id"] in attempt_map]
+            inventory = self._effect_journal(tx, run.record_id)
+            if {e["effect_id"] for e in effects} != set(inventory):
+                raise DomainError("storage_unavailable", "Effect rows do not match the complete immutable inventory")
+            for effect in effects:
+                if any(effect[k] != value for k, value in inventory[effect["effect_id"]].items()):
+                    raise DomainError("storage_unavailable", "Effect row disagrees with immutable execution history")
+            # No pagination flag or count supplied by a caller can certify a subset.
+            if len(attempts) + len(effects) + len(steps) > 10000:
+                raise DomainError("not_ready", "Whole-run settlement exceeds this bounded reader")
+            version = load(tx, K.PROCESS_VERSION, run.value.value["pin"]["process_version"])
+            expected_steps = {s["step_id"] for s in version.value.value["compiled"]["steps"]}
+            if {s["step_id"] for s in steps} != expected_steps or len(steps) != len(expected_steps):
+                raise DomainError("storage_unavailable", "Settlement cannot enumerate every pinned step")
+            for step in steps:
+                history = [a for a in attempts if a["step_id"] == step["step_id"]]
+                if sorted(a["ordinal"] for a in history) != list(range(1, step["attempt_count"] + 1)):
+                    raise DomainError("storage_unavailable", "Settlement cannot enumerate every historical Attempt")
+                if history:
+                    current = max(history, key=lambda a: a["ordinal"])
+                    if current["attempt_id"] != step["attempt_id"] or current["fence"] != step["fence"]:
+                        raise DomainError("storage_unavailable", "Settlement Attempt fences do not match the step")
+            if any(a["step_id"] not in expected_steps for a in attempts):
+                raise DomainError("storage_unavailable", "Settlement found an unbound Attempt")
+            blockers = []
+            receipts = {}
+            if run.value.value["state"] not in ("succeeded", "failed", "cancelled"):
+                blockers.append({"kind": "run", "id": run.record_id, "reason": "not_terminal"})
+            for attempt in attempts:
+                if attempt["state"] == "active":
+                    blockers.append({"kind": "attempt", "id": attempt["attempt_id"], "reason": "not_terminal"})
+                else:
+                    receipt = load(tx, K.RECEIPT, "receipt-" + attempt["attempt_id"]).value.value
+                    if (any(receipt[k] != attempt[k] for k in ("run_id", "step_id", "attempt_id", "fence"))
+                            or receipt["outcome"] != attempt["state"] or receipt["pin"] != run.value.value["pin"]):
+                        raise DomainError("storage_unavailable", "Terminal Attempt lacks its exact committed receipt")
+                    receipts[attempt["attempt_id"]] = {"receipt_id": receipt["receipt_id"], "digest": Snapshot.of(receipt).digest}
+            for effect in effects:
+                attempt = attempt_map.get(effect["attempt_id"])
+                if (attempt is None or any(effect[k] != attempt[k] for k in ("run_id", "step_id", "fence"))):
+                    raise DomainError("storage_unavailable", "Effect is not bound to a complete run Attempt")
+                if effect["state"] not in ("intent", "succeeded", "failed"):
+                    blockers.append({"kind": "effect", "id": effect["effect_id"], "reason": "unresolved_external_outcome"})
+            watermark = self.store.event_high_watermark()
+            run_value = run.value.value
+            data = {"store": {k: info[k] for k in ("store_id", "dataset_epoch", "activation_id")},
+                    "run": {k: run_value[k] for k in ("run_id", "version", "state", "pin")},
+                    "steps": [{k: s[k] for k in ("step_id", "version", "state", "attempt_id", "attempt_count", "fence")} for s in steps],
+                    "attempts": [{**{k: a[k] for k in ("attempt_id", "run_id", "step_id", "version", "ordinal", "state", "fence", "actor_id")},
+                                  "receipt": receipts.get(a["attempt_id"]), "record_digest": Snapshot.of(a).digest} for a in attempts],
+                    "effects": [{**{k: e[k] for k in ("effect_id", "run_id", "step_id", "attempt_id", "fence", "version", "state", "integration", "request_digest")},
+                                 "provider_reference": e.get("provider_reference"), "observation_digest": e.get("observation_digest"),
+                                 "record_digest": Snapshot.of(e).digest} for e in effects],
+                    "complete": True, "settled": not blockers, "blockers": blockers,
+                    "attempt_count": len(attempts), "effect_count": len(effects),
+                    "effect_inventory_digest": Snapshot.of(inventory).digest,
+                    "cursor": watermark, "high_watermark": watermark}
+            response = {"schema": "owner.runtime-query-result.v1", "request_id": query["request_id"],
+                        "operation": query["operation"], "data": data}
+            if len(Snapshot.of(response).text.encode()) > 1_048_576:
+                raise DomainError("not_ready", "Whole-run settlement exceeds bounded response size")
+            return response
+
+    def owner_execute(self, command: dict, evidence: bytes | None = None) -> dict:
+        from . import owner_contracts
+        snapshot = owner_contracts.validate(command)
+        command = snapshot.value
+        if command["schema"] != owner_contracts.COMMAND_SCHEMA:
+            raise DomainError("unsupported_contract", "Expected an owner command")
+        with ExitStack() as scope:
+            admission_allowed = scope.enter_context(self.new_run_admission.hold()) if command["operation"] == "handoff.consume" else True
+            tx = scope.enter_context(self.store.transaction())
+            now = self.clock()
+            authority = self._authority(snapshot, evidence, now)
+            from .authority import authorize_binding, resource_for
+            authorize_binding(authority, snapshot, now_ms=self.clock(), allow_local_dev=self.allow_local_dev, expected_audience=self.audience)
+            # The expected dataset is checked within the SAME transaction as
+            # cancellation/admission, not inferred from a preceding HTTP read.
+            info = tx.store_info(command["request_id"], command["expected_store"])
+            prior = tx.request_result(authority.subject_id, command["request_id"])
+            if prior:
+                if prior.request_digest != snapshot.digest:
+                    raise DomainError("idempotency_conflict", "Owner request identity changed")
+                return {**prior.response.value, "duplicate": True}
+            tx.admit_replay(subject_id=authority.subject_id, session_id=authority.session_id, opcode=authority.opcode,
+                            nonce=authority.nonce, expires_at_ms=authority.expires_at_ms)
+            p, operation = command["payload"], command["operation"]
+            if operation in ("run.cancel", "handoff.consume"):
+                internal = {"schema":"runtime.command.v1", "request_id":command["request_id"], "operation":operation,
+                            "resource":resource_for(snapshot), "expected_version":p["expected_run_version"] if operation == "run.cancel" else None,
+                            "payload":{"run_id":p["run_id"], "reason":p["reason"]} if operation == "run.cancel" else p}
+                raw, version, kind = self._execute(tx, internal, authority, now, admission_allowed)
+                raw = self._execution_summary(tx, raw)
+                self._event(tx, kind, internal, version, now, raw, authority.mode)
+                run = load(tx, K.PROCESS_RUN, raw["run_id"])
+                result = {"run_id":run.record_id, "run_version":run.version, "state":run.value.value["state"], "pin":run.value.value["pin"]}
+                if operation == "handoff.consume":
+                    result["source_event_id"] = p["event_id"]
+            else:
+                key = stable_id("inbox-", {"source": p["source"], "event_id": p["event_id"]})
+                admitted = tx.get(K.INBOX, key)
+                retired = tx.retirement(key)
+                if admitted is not None:
+                    old = admitted.value.value
+                    if old["digest"] != p["payload_digest"]:
+                        raise DomainError("idempotency_conflict", "Admitted handoff content differs")
+                    run = load(tx, K.PROCESS_RUN, old["run_id"])
+                    result = {**p, "disposition": "admitted", "run_id": run.record_id,
+                              "run_version": run.version, "pin": run.value.value["pin"]}
+                else:
+                    if retired is not None and retired["payload_digest"] != p["payload_digest"]:
+                        raise DomainError("idempotency_conflict", "Retired handoff content differs")
+                    if retired is None:
+                        retired = {**p, "disposition": "retired", "retirement_id": stable_id("retired-", p),
+                                   "retired_at_ms": now, "subject_id": authority.subject_id}
+                        tx.retire(key, retired)
+                    result = retired
+            result = {**result, "store": {k: info[k] for k in ("store_id", "dataset_epoch", "activation_id")}}
+            response = {"schema": "owner.runtime-result.v1", "request_id": command["request_id"],
+                        "operation": command["operation"], "duplicate": False, "result": result}
+            tx.record_result(RequestResult(authority.subject_id, command["request_id"], snapshot.digest, Snapshot.of(response)))
+        if self.wakeups:
+            try:
+                self.flush_wakeups()
+            except Exception:
+                pass  # Hints cannot replace the committed owner result.
+        return response

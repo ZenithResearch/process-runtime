@@ -1,0 +1,2219 @@
+{
+  "$defs": {
+    "artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "byteLength": {
+          "maximum": 2097152,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "format": "uri",
+          "maxLength": 384,
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "type": "string"
+        },
+        "mediaType": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?![\\s\\S])",
+          "type": "string"
+        },
+        "revisionId": {
+          "format": "uri",
+          "maxLength": 384,
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "type": "string"
+        },
+        "sha256": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revisionId",
+        "sha256",
+        "byteLength",
+        "mediaType"
+      ],
+      "type": "object"
+    },
+    "capabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "const": [
+            "procedure.source.create",
+            "procedure.source.import",
+            "procedure.source.revise",
+            "procedure.source.reconcile",
+            "procedure.publish"
+          ]
+        },
+        "profile_sha256": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "queries": {
+          "const": [
+            "procedure.source.get",
+            "procedure.file.get",
+            "procedure.source.history",
+            "procedure.source.catalog",
+            "procedure.publication.get"
+          ]
+        },
+        "schema": {
+          "const": "procedure.capabilities.v1"
+        },
+        "transport": {
+          "const": "procedure.transport.v1"
+        }
+      },
+      "required": [
+        "schema",
+        "transport",
+        "profile_sha256",
+        "commands",
+        "queries"
+      ],
+      "type": "object"
+    },
+    "command": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.create"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "instructions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content_base64": {
+                        "maxLength": 1398104,
+                        "type": "string"
+                      },
+                      "media_type": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "resource_requirements": {
+                        "items": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      },
+                      "role": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "step_ids": {
+                        "items": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "media_type",
+                      "content_base64",
+                      "role",
+                      "step_ids",
+                      "resource_requirements"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "semantic_content": {
+                  "$ref": "#/$defs/sop"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "semantic_content",
+                "instructions"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.command.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.import"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "asserted_original_author": {
+                  "anyOf": [
+                    {
+                      "format": "uri",
+                      "maxLength": 384,
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "instructions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content_base64": {
+                        "maxLength": 1398104,
+                        "type": "string"
+                      },
+                      "media_type": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "resource_requirements": {
+                        "items": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      },
+                      "role": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "step_ids": {
+                        "items": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "media_type",
+                      "content_base64",
+                      "role",
+                      "step_ids",
+                      "resource_requirements"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "originals": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content_base64": {
+                        "maxLength": 1398104,
+                        "type": "string"
+                      },
+                      "media_type": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "origin": {
+                        "$ref": "#/$defs/original_origin"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "media_type",
+                      "content_base64"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "semantic_content": {
+                  "$ref": "#/$defs/sop"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "semantic_content",
+                "instructions",
+                "originals",
+                "asserted_original_author"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.command.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.revise"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "instructions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content_base64": {
+                        "maxLength": 1398104,
+                        "type": "string"
+                      },
+                      "media_type": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "resource_requirements": {
+                        "items": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      },
+                      "role": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                        "type": "string"
+                      },
+                      "step_ids": {
+                        "items": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+                          "type": "string"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "media_type",
+                      "content_base64",
+                      "role",
+                      "step_ids",
+                      "resource_requirements"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "semantic_content": {
+                  "$ref": "#/$defs/sop"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "semantic_content",
+                "instructions",
+                "source_ref"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.command.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.reconcile"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maxLength": 8192,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "source_ref",
+                "coverage"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.command.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.publish"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "draft_revision": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "draft_sha256": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "expected_process_version": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "manifest": {
+                  "$ref": "#/$defs/runtime_artifact"
+                },
+                "manifest_input": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "pin": {
+                  "$ref": "#/$defs/pin"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "source_ref",
+                "pin",
+                "expected_process_version",
+                "draft_revision",
+                "draft_sha256",
+                "manifest",
+                "manifest_input"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.command.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "command_result": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "duplicate": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.create"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "result": {
+              "$ref": "#/$defs/source_summary"
+            },
+            "schema": {
+              "const": "procedure.result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "duplicate",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "duplicate": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.import"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "result": {
+              "$ref": "#/$defs/source_summary"
+            },
+            "schema": {
+              "const": "procedure.result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "duplicate",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "duplicate": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.revise"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "result": {
+              "$ref": "#/$defs/source_summary"
+            },
+            "schema": {
+              "const": "procedure.result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "duplicate",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "duplicate": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.reconcile"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "result": {
+              "$ref": "#/$defs/source_summary"
+            },
+            "schema": {
+              "const": "procedure.result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "duplicate",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "duplicate": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.publish"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "result": {
+              "$ref": "#/$defs/publication_data"
+            },
+            "schema": {
+              "const": "procedure.result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "duplicate",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "error": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+          "type": "string"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "schema": {
+          "const": "procedure.error.v1"
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "code",
+        "retryable"
+      ],
+      "type": "object"
+    },
+    "id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "type": "string"
+    },
+    "key": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+      "type": "string"
+    },
+    "original_origin": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repository": {
+          "format": "uri",
+          "maxLength": 384,
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "type": "string"
+        },
+        "revision": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "revision",
+        "path"
+      ],
+      "type": "object"
+    },
+    "page": {
+      "additionalProperties": false,
+      "properties": {
+        "next_cursor": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/source_summary"
+          },
+          "maxItems": 25,
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "next_cursor"
+      ],
+      "type": "object"
+    },
+    "pin": {
+      "additionalProperties": false,
+      "properties": {
+        "compilation_hash": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "process_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+          "type": "string"
+        },
+        "process_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+          "type": "string"
+        }
+      },
+      "required": [
+        "process_id",
+        "process_version",
+        "compilation_hash"
+      ],
+      "type": "object"
+    },
+    "publication": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "draft_sha256": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "manifest": {
+          "$ref": "#/$defs/runtime_artifact"
+        },
+        "manifest_input": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+          "type": "string"
+        },
+        "manifest_schema_ref": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "format": "uri",
+              "maxLength": 384,
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+              "type": "string"
+            },
+            "sha256": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "sha256"
+          ],
+          "type": "object"
+        },
+        "namespace": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+          "type": "string"
+        },
+        "pin": {
+          "$ref": "#/$defs/pin"
+        },
+        "procedure_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+          "type": "string"
+        },
+        "published_at_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "published_by": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+          "type": "string"
+        },
+        "schema": {
+          "const": "procedure.publication.v1"
+        },
+        "source_ref": {
+          "$ref": "#/$defs/source_ref"
+        }
+      },
+      "required": [
+        "schema",
+        "namespace",
+        "procedure_id",
+        "source_ref",
+        "pin",
+        "draft_revision",
+        "draft_sha256",
+        "manifest",
+        "manifest_input",
+        "manifest_schema_ref",
+        "published_by",
+        "published_at_ms"
+      ],
+      "type": "object"
+    },
+    "publication_data": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/publication"
+        },
+        "binding_ref": {
+          "$ref": "#/$defs/source_ref"
+        },
+        "jsonld": {
+          "additionalProperties": false,
+          "properties": {
+            "@context": {
+              "type": "object"
+            },
+            "@id": {
+              "format": "uri",
+              "maxLength": 384,
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+              "type": "string"
+            },
+            "@type": {
+              "items": {
+                "format": "uri",
+                "maxLength": 384,
+                "minLength": 1,
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                "type": "string"
+              },
+              "maxItems": 4,
+              "type": "array"
+            },
+            "dcterms:source": {
+              "additionalProperties": false,
+              "properties": {
+                "@id": {
+                  "format": "uri",
+                  "maxLength": 384,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@id"
+              ],
+              "type": "object"
+            },
+            "dcterms:subject": {
+              "additionalProperties": false,
+              "properties": {
+                "@id": {
+                  "format": "uri",
+                  "maxLength": 384,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@id"
+              ],
+              "type": "object"
+            },
+            "pr:authenticatedSubmitter": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+              "type": "string"
+            },
+            "pr:compilationHash": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            },
+            "pr:draftRevision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "pr:draftSha256": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            },
+            "pr:executionManifest": {
+              "additionalProperties": false,
+              "properties": {
+                "@id": {
+                  "format": "uri",
+                  "maxLength": 384,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@id"
+              ],
+              "type": "object"
+            },
+            "pr:manifestInput": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+              "type": "string"
+            },
+            "pr:manifestSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "@id": {
+                  "format": "uri",
+                  "maxLength": 384,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@id"
+              ],
+              "type": "object"
+            },
+            "pr:manifestSchemaSha256": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            },
+            "pr:manifestSha256": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            },
+            "pr:processVersion": {
+              "additionalProperties": false,
+              "properties": {
+                "@id": {
+                  "format": "uri",
+                  "maxLength": 384,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@id"
+              ],
+              "type": "object"
+            },
+            "pr:recordedAtMs": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "@id",
+            "@type",
+            "@context",
+            "dcterms:subject",
+            "dcterms:source",
+            "pr:processVersion",
+            "pr:executionManifest",
+            "pr:manifestSchema",
+            "pr:manifestSchemaSha256",
+            "pr:draftRevision",
+            "pr:draftSha256",
+            "pr:compilationHash",
+            "pr:manifestSha256",
+            "pr:manifestInput",
+            "pr:authenticatedSubmitter",
+            "pr:recordedAtMs"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "binding",
+        "binding_ref",
+        "jsonld"
+      ],
+      "type": "object"
+    },
+    "query": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.get"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "source_ref"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.file.get"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "artifact": {
+                  "$ref": "#/$defs/artifact"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "source_ref",
+                "artifact"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.history"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "cursor": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "maximum": 25,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "cursor",
+                "limit"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.source.catalog"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "cursor": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "maximum": 25,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "cursor",
+                "limit"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_store": {
+              "$ref": "#/$defs/store"
+            },
+            "namespace": {
+              "$ref": "#/$defs/key"
+            },
+            "operation": {
+              "const": "procedure.publication.get"
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "pin": {
+                  "$ref": "#/$defs/pin"
+                },
+                "procedure_id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "procedure_id",
+                "source_ref",
+                "pin"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query.v1"
+            }
+          },
+          "required": [
+            "schema",
+            "operation",
+            "request_id",
+            "expected_store",
+            "namespace",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "query_result": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": false,
+              "properties": {
+                "jsonld": {
+                  "type": "object"
+                },
+                "source": {
+                  "$ref": "#/$defs/source"
+                },
+                "source_ref": {
+                  "$ref": "#/$defs/source_ref"
+                }
+              },
+              "required": [
+                "source",
+                "source_ref",
+                "jsonld"
+              ],
+              "type": "object"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.get"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query-result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": false,
+              "properties": {
+                "artifact": {
+                  "$ref": "#/$defs/artifact"
+                },
+                "content_base64": {
+                  "maxLength": 1398104,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "artifact",
+                "content_base64"
+              ],
+              "type": "object"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.file.get"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query-result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/page"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.history"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query-result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/page"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.source.catalog"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query-result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/publication_data"
+            },
+            "namespace": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+              "type": "string"
+            },
+            "operation": {
+              "const": "procedure.publication.get"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "schema": {
+              "const": "procedure.query-result.v1"
+            },
+            "store": {
+              "$ref": "#/$defs/store"
+            }
+          },
+          "required": [
+            "schema",
+            "request_id",
+            "operation",
+            "store",
+            "namespace",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "runtime_artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "maximum": 1048576,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content_hash": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "media_type": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?![\\s\\S])",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content_hash",
+        "media_type",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "sop": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "meaning": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "operation": {
+                "format": "uri",
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "meaning"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "applicability": {
+          "items": {
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "id": {
+          "format": "uri",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "type": "string"
+        },
+        "inputSchema": {
+          "type": [
+            "object",
+            "boolean"
+          ]
+        },
+        "outcomes": {
+          "type": [
+            "object",
+            "boolean"
+          ]
+        },
+        "rules": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "schemaDialect": {
+          "const": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "version": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "applicability",
+        "inputSchema",
+        "rules",
+        "actions",
+        "outcomes",
+        "schemaDialect"
+      ],
+      "type": "object"
+    },
+    "source": {
+      "additionalProperties": false,
+      "properties": {
+        "content_schema_ref": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "format": "uri",
+              "maxLength": 384,
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+              "type": "string"
+            },
+            "sha256": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "sha256"
+          ],
+          "type": "object"
+        },
+        "definition_set_ref": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "format": "uri",
+              "maxLength": 384,
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+              "type": "string"
+            },
+            "sha256": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "sha256"
+          ],
+          "type": "object"
+        },
+        "imported_document_refs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "artifact": {
+                "$ref": "#/$defs/artifact"
+              },
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                "type": "string"
+              },
+              "origin": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/original_origin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "artifact",
+              "origin"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "instruction_refs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "artifact": {
+                "$ref": "#/$defs/artifact"
+              },
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                "type": "string"
+              },
+              "resource_requirements": {
+                "items": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              "role": {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+                "type": "string"
+              },
+              "step_ids": {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "step_ids",
+              "resource_requirements",
+              "artifact"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "namespace": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+          "type": "string"
+        },
+        "previous_source_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source_ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "procedure_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+          "type": "string"
+        },
+        "provenance": {
+          "additionalProperties": false,
+          "properties": {
+            "asserted_original_author": {
+              "anyOf": [
+                {
+                  "format": "uri",
+                  "maxLength": 384,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "authenticated_submitter": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+              "type": "string"
+            },
+            "reconciliation": {
+              "additionalProperties": false,
+              "properties": {
+                "evidence_ref": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/artifact"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "native",
+                    "unreconciled",
+                    "reconciled"
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "evidence_ref"
+              ],
+              "type": "object"
+            },
+            "recorded_at_ms": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "authenticated_submitter",
+            "asserted_original_author",
+            "recorded_at_ms",
+            "reconciliation"
+          ],
+          "type": "object"
+        },
+        "rendered_document_ref": {
+          "$ref": "#/$defs/artifact"
+        },
+        "schema": {
+          "const": "procedure.source.v1"
+        },
+        "semantic_content": {
+          "$ref": "#/$defs/sop"
+        },
+        "source_mode": {
+          "enum": [
+            "native",
+            "imported"
+          ]
+        },
+        "source_version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema",
+        "namespace",
+        "procedure_id",
+        "source_version",
+        "previous_source_ref",
+        "semantic_content",
+        "source_mode",
+        "imported_document_refs",
+        "rendered_document_ref",
+        "instruction_refs",
+        "content_schema_ref",
+        "definition_set_ref",
+        "provenance"
+      ],
+      "type": "object"
+    },
+    "source_ref": {
+      "additionalProperties": false,
+      "properties": {
+        "byteLength": {
+          "maximum": 2097152,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "format": "uri",
+          "maxLength": 384,
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "type": "string"
+        },
+        "mediaType": {
+          "const": "application/ld+json"
+        },
+        "revisionId": {
+          "format": "uri",
+          "maxLength": 384,
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "type": "string"
+        },
+        "sha256": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revisionId",
+        "sha256",
+        "byteLength",
+        "mediaType"
+      ],
+      "type": "object"
+    },
+    "source_summary": {
+      "additionalProperties": false,
+      "properties": {
+        "procedure_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,63}(?![\\s\\S])",
+          "type": "string"
+        },
+        "reconciliation": {
+          "enum": [
+            "native",
+            "unreconciled",
+            "reconciled"
+          ]
+        },
+        "source_mode": {
+          "enum": [
+            "native",
+            "imported"
+          ]
+        },
+        "source_ref": {
+          "$ref": "#/$defs/source_ref"
+        },
+        "source_version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "procedure_id",
+        "source_version",
+        "source_ref",
+        "source_mode",
+        "reconciliation"
+      ],
+      "type": "object"
+    },
+    "store": {
+      "additionalProperties": false,
+      "properties": {
+        "activation_id": {
+          "format": "uuid",
+          "maxLength": 36,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dataset_epoch": {
+          "format": "uuid",
+          "maxLength": 36,
+          "minLength": 1,
+          "type": "string"
+        },
+        "store_id": {
+          "format": "uuid",
+          "maxLength": 36,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "store_id",
+        "dataset_epoch",
+        "activation_id"
+      ],
+      "type": "object"
+    },
+    "transport": {
+      "additionalProperties": false,
+      "properties": {
+        "authority_base64": {
+          "type": "string"
+        },
+        "request": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/command"
+            },
+            {
+              "$ref": "#/$defs/query"
+            }
+          ]
+        },
+        "schema": {
+          "const": "procedure.transport.v1"
+        }
+      },
+      "required": [
+        "schema",
+        "request",
+        "authority_base64"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://zenith-research.ca/process-runtime/procedure/v1/schema",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
