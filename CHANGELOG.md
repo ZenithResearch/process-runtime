@@ -22,6 +22,7 @@
 - Clean public source baseline — make component implementation inspectable while preserving private history, live state and qualification evidence.
 
 ### Fixed
+- Recheck retained Procedure attachments before reporting executable eligibility — prevent a missing original or instruction from inheriting a previously qualified startup status.
 - Freeze the exact Procedure v1 definition set — preserve the interpretation and bytes of retained source and publication projections as their transport evolves.
 - Keep Procedure reads and existing execution available after a reviewed source is superseded — require a current review for fresh publication while preserving exact historical results.
 - Require the exact supported schema during every identified transaction — prevents an older process from continuing after an unsupported storage upgrade and rolls back staged writes.

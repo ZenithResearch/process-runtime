@@ -226,6 +226,12 @@ class ProcedureV2Tests(unittest.TestCase):
         })
         self.app.manifest_verifier = fixtures.validate_fixture_manifest
         self.assertEqual(self.query("procedure.publication.eligibility", selection)["eligibility"], "eligible")
+        original = self.read_source(source_ref)["imported_document_refs"][0]["artifact"]
+        directory = Path(f"{self.f.path}.procedure-objects-{self.f.identity['dataset_epoch']}")
+        (directory / f"{original['sha256']}.blob").unlink()
+        self.f.rejected("storage_unavailable", self.query, "procedure.publication.eligibility", selection)
+        self.f.store.restore_procedure_objects(expected_store=self.f.identity)
+        self.assertEqual(self.query("procedure.publication.eligibility", selection)["eligibility"], "eligible")
         wrong = {**selection, "binding_ref": {**first["binding_ref"], "sha256": "0" * 64}}
         self.f.rejected("not_found", self.query, "procedure.publication.eligibility", wrong)
         third = self.f.prepare_publication(source_ref, version="review-v3", expected_version=3)

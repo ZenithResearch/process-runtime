@@ -493,6 +493,9 @@ class ProcedureApplication:
             selection_digest = selection.digest
             eligible = (selected["source"]["source_ref"] == reference
                         and selected["manifest_sha256"] == verified["binding"]["manifest"]["content_hash"])
+            if eligible:
+                for attachment in self._source_file_refs(source):
+                    self._read_file(repository, attachment)
             eligibility = "eligible" if eligible else "selection_mismatch"
         return {"procedure_id": procedure_id, "source_ref": reference, "binding_ref": verified["binding_ref"],
                 "pin": pin, "eligibility": eligibility, "selection_digest": selection_digest, "observed_at_ms": self.clock()}
