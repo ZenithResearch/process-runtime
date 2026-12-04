@@ -715,15 +715,28 @@ class Runtime:
         from . import owner_contracts
         snapshot = owner_contracts.validate(query)
         query = snapshot.value
-        if query["schema"] not in (owner_contracts.STORE_SCHEMA, owner_contracts.QUERY_SCHEMA):
+        exact_version = query["schema"] == owner_contracts.VERSION_DETAILS_SCHEMA
+        if not exact_version and query["schema"] not in (owner_contracts.STORE_SCHEMA, owner_contracts.QUERY_SCHEMA):
             raise DomainError("unsupported_contract", "Expected an owner query")
         with self.store.transaction() as tx:
             authority = self._authority(snapshot, evidence, self.clock())
             from .authority import authorize_binding
-            authorize_binding(authority, snapshot, now_ms=self.clock(), allow_local_dev=self.allow_local_dev, expected_audience=self.audience)
+            authorize_binding(authority, snapshot, now_ms=self.clock(),
+                              allow_local_dev=self.allow_local_dev and not exact_version, expected_audience=self.audience)
             tx.admit_replay(subject_id=authority.subject_id, session_id=authority.session_id, opcode=authority.opcode,
                             nonce=authority.nonce, expires_at_ms=authority.expires_at_ms)
-            info = tx.store_info(query["request_id"], query["expected_store"])
+            expected = query["expected_store"]
+            selected = {key: expected[key] for key in ("store_id", "dataset_epoch")} if exact_version else expected
+            info = tx.store_info(query["request_id"], selected)
+            if exact_version:
+                from .owner_observation import observe_version_details
+
+                if info["activation_id"] != expected["activation_id"]:
+                    raise DomainError("identity_mismatch", "Version details require the requested owner activation")
+                result = observe_version_details(tx, query, expected, self.clock())
+                if self._authority(snapshot, evidence, self.clock()) != authority:
+                    raise DomainError("forbidden", "Version-detail authority changed during observation")
+                return result
             if query["operation"] == "store.describe":
                 return info
             p = query["payload"]

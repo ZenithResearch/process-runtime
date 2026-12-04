@@ -64,3 +64,16 @@ requires current admission in its new epoch. The normal recovery endpoint does
 not expose prior-activation results.
 
 Regenerate the closed v2 schema with `python scripts/export_procedure_v2_contract.py`.
+
+## Service manifest observation
+
+The separately authorized Runtime `version.details` query supplies the exact
+published draft and compiled version for Service to qualify a Case-scoped
+manifest observation. It uses `owner.runtime-version-details-query.v1` on
+`/owner/v1/queries` with `payload: {pin}` and the full expected owner tuple.
+The native operation is `runtime.version.details.v1`, opcode `0x97`, with
+resource `versions/{process_version}/details`. The receiver rule binds that
+exact resource and activation. Runtime checks current authority again after
+reading the immutable version bytes. The response contains the original draft
+revision, exact source draft, compiled content, pin and observed owner scope
+and time. `version.graph` remains the topology-only read.

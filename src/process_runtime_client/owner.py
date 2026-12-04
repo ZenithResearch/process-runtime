@@ -1,10 +1,12 @@
 """Wire-only client for explicitly versioned owner foundation channels."""
 import base64
+import hashlib
 from importlib.resources import files
 import json
 from urllib import error, request
 
 from .client import RuntimeClient, RuntimeClientError, MAX_RESPONSE_BYTES, StrictValidator
+from .version_details_contract import OPERATION as VERSION_DETAILS, validate_wire as validate_details
 
 SCHEMA = json.loads(files('process_runtime_client').joinpath('owner-runtime-v1.schema.json').read_text())
 
@@ -50,14 +52,19 @@ class OwnerRuntimeClient(RuntimeClient):
             raise RuntimeClientError("incompatible_version")
         return self._owner_send('queries',query,'query','query_result',evidence)
 
+    def version_details(self, query, evidence=None):
+        if type(query) is not dict or query.get("operation") != VERSION_DETAILS:
+            raise RuntimeClientError("incompatible_version")
+        return self._owner_send("queries", query, "query", "result", evidence, validator=validate_details)
+
     def run_observation(self, query, evidence=None):
         if type(query) is not dict or query.get("operation") != "run.observation":
             raise RuntimeClientError("incompatible_version")
         return self._owner_send('queries',query,'query','query_result',evidence)
 
-    def _owner_send(self, path, body, kind, response_kind, evidence):
+    def _owner_send(self, path, body, kind, response_kind, evidence, *, validator=validate_owner_wire):
         # Copy the exact reviewed request before either signing or transport.
-        body=json.loads(json.dumps(validate_owner_wire(body,kind),allow_nan=False))
+        body=json.loads(json.dumps(validator(body,kind),allow_nan=False))
         if evidence is None:
             if self.authority is None:
                 raise RuntimeClientError('unauthenticated')
@@ -73,7 +80,7 @@ class OwnerRuntimeClient(RuntimeClient):
                 raw=response.read(MAX_RESPONSE_BYTES+1)
                 if len(raw)>MAX_RESPONSE_BYTES:
                     raise ValueError('response bounds')
-                value=validate_owner_wire(json.loads(raw),response_kind)
+                value=validator(json.loads(raw),response_kind)
                 if value['request_id']!=body['request_id'] or ('operation' in value and value['operation']!=body['operation']):
                     raise ValueError('response binding')
                 expected=body['expected_store']
@@ -82,6 +89,13 @@ class OwnerRuntimeClient(RuntimeClient):
                     raise ValueError('response identity')
                 if body['operation'] in ('version.graph','run.observation'):
                     validate_observation(value,body)
+                if body["operation"] == VERSION_DETAILS:
+                    data, pin = value["data"], body["payload"]["pin"]
+                    compiled, draft = data["compiled"], data["source_draft"]
+                    raw = json.dumps(compiled, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+                    if (data["pin"] != pin or compiled["process_id"] != pin["process_id"]
+                            or draft["process_id"] != pin["process_id"] or hashlib.sha256(raw).hexdigest() != pin["compilation_hash"]):
+                        raise ValueError("Version details do not match the requested compilation pin")
                 return value
         except error.HTTPError as exc:
             try:
@@ -102,7 +116,6 @@ def validate_observation(value, body):
     data,p=value['data'],body['payload']
     if data['pin'] != p['pin']: raise ValueError('observation pin')
     if body['operation']=='version.graph':
-        import hashlib
         graph=data['graph'];nodes=graph['nodes'];ids=[n['step_id'] for n in nodes]
         if ids!=sorted(set(ids)) or set(graph['topological_order'])!=set(ids): raise ValueError('graph nodes')
         seen=set();by_id={n['step_id']:n for n in nodes}

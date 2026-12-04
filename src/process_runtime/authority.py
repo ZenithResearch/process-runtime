@@ -32,7 +32,8 @@ OPCODES = {
     "work.list": 0x63, "events.list": 0x64, "artifact.get": 0x65,
     "receipt.get": 0x66, "output.get": 0x67, "effect.get": 0x68, "attempt.get": 0x69,
 }
-OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B, "handoff.inspect": 0x6C, "version.graph": 0x6D, "run.observation": 0x6E}
+OWNER_OPCODES = {"handoff.retire": 0x52, "store.describe": 0x6A, "run.effect-settlement": 0x6B, "handoff.inspect": 0x6C,
+                 "version.graph": 0x6D, "run.observation": 0x6E, "version.details": 0x97}
 PROCEDURE_COMMANDS = ("procedure.source.create", "procedure.source.import", "procedure.source.revise",
                       "procedure.source.reconcile", "procedure.publish")
 PROCEDURE_QUERIES = ("procedure.source.get", "procedure.file.get", "procedure.source.history",
@@ -44,6 +45,7 @@ PROCEDURE_V2_SCHEMAS = {"procedure.command.v2": "command", "procedure.query.v2":
 NATIVE_OPERATIONS = {**{f"runtime.{op}.v1": opcode for op, opcode in ALL_OPCODES.items()},
                      **{f"runtime.{op}.v2": opcode for op, opcode in PROCEDURE_V2_OPCODES.items()}}
 PROCEDURE_RESULT_RECOVERY = "runtime.procedure.command.result.get.v2"
+VERSION_DETAILS_OPERATION = "runtime.version.details.v1"
 PROCEDURE_RECOVERY_PURPOSES = frozenset(
     f"runtime.{operation}.v{version}"
     for version, commands in ((1, PROCEDURE_COMMANDS), (2, PROCEDURE_V2_COMMANDS))
@@ -113,6 +115,8 @@ def resource_for(snapshot: Snapshot) -> str:
         return "store"
     if op == "version.graph":
         return f"versions/{p['pin']['process_version']}/graph"
+    if op == "version.details":
+        return f"versions/{p['pin']['process_version']}/details"
     if op == "run.observation":
         return f"runs/{p['run_id']}/observation"
     if op == "run.effect-settlement":
@@ -320,11 +324,14 @@ class PermissionRule:
             target = "catalog" if operation == "procedure.source.catalog" else f"sources/{PROCEDURE_STABLE_KEY}"
             if self.resource_match != "exact" or not re.fullmatch(f"procedures/{PROCEDURE_STABLE_KEY}/{target}", self.resource):
                 raise ValueError("Procedure permissions require an exact namespace and resource")
-        if version == "v2":
+        if self.operation == VERSION_DETAILS_OPERATION:
+            if self.resource_match != "exact" or not re.fullmatch(r"versions/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/details", self.resource):
+                raise ValueError("Runtime version-detail permissions require an exact version resource")
+        if version == "v2" or self.operation == VERSION_DETAILS_OPERATION:
             if ((self.effect == "allow" or self.owner_runtime_store is not None)
                     and (not isinstance(self.owner_runtime_store, OwnerRuntimeStore)
                          or self.owner_runtime_store.activation_id is None)):
-                raise ValueError("Procedure v2 permissions require an exact owner activation")
+                raise ValueError("Runtime details and Procedure v2 permissions require an exact owner activation")
         elif self.owner_runtime_store is not None:
             run = r"runs/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
             pattern = (r"handoffs/[a-f0-9]{64}" if operation.startswith("handoff.") else run
@@ -370,13 +377,13 @@ class ReceiverPolicy:
             identifier(subject); identifier(key)
 
     def matching_permissions(self, subject, key, operation, resource, request=None):
-        from .owner_contracts import COMMAND_SCHEMA, QUERY_SCHEMA, STORE_SCHEMA
+        from .owner_contracts import COMMAND_SCHEMA, QUERY_SCHEMA, STORE_SCHEMA, VERSION_DETAILS_SCHEMA
         operation_body=request.get("operation") if request else None
         schema=request.get("schema") if request else None
-        procedure_v2 = schema in PROCEDURE_V2_SCHEMAS
-        owner_only=procedure_v2 or schema in {COMMAND_SCHEMA,QUERY_SCHEMA} and operation_body in OWNER_HANDOFF_OPERATIONS
-        expected=request.get("expected_store") if procedure_v2 or schema in {COMMAND_SCHEMA,QUERY_SCHEMA,STORE_SCHEMA} else None
-        selected=OwnerRuntimeStore.parse(expected, include_activation=procedure_v2) if expected is not None else None
+        activation_bound = schema in PROCEDURE_V2_SCHEMAS or schema == VERSION_DETAILS_SCHEMA
+        owner_only=activation_bound or schema in {COMMAND_SCHEMA,QUERY_SCHEMA} and operation_body in OWNER_HANDOFF_OPERATIONS
+        expected=request.get("expected_store") if activation_bound or schema in {COMMAND_SCHEMA,QUERY_SCHEMA,STORE_SCHEMA} else None
+        selected=OwnerRuntimeStore.parse(expected, include_activation=activation_bound) if expected is not None else None
         recovery = None
         if operation == PROCEDURE_RESULT_RECOVERY and schema == "procedure.query.v2":
             payload = request["payload"]
@@ -472,11 +479,11 @@ class SecSExecutionAuthorityVerifier:
             raise DomainError("unauthenticated", "Native verified context is incompatible with this receiver") from exc
         authorize_binding(verified, command, now_ms, expected_audience=policy.audience)
         policy.require_permission(verified.subject_id, verified.key_id, name, verified.resource, now_ms, request=body)
-        if body["schema"] in PROCEDURE_V2_SCHEMAS or body["operation"] in PROCEDURE_OPCODES:
+        if body["schema"] in PROCEDURE_V2_SCHEMAS or body["operation"] in PROCEDURE_OPCODES or name == VERSION_DETAILS_OPERATION:
             try:
                 unchanged = self.load_policy() == policy
             except Exception:
                 unchanged = False
             if not unchanged:
-                raise DomainError("forbidden", "Procedure authority policy changed during verification")
+                raise DomainError("forbidden", "Scoped Runtime authority policy changed during verification")
         return verified

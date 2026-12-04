@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import stat
 
-from .authority import (NativeSecSHelper, NATIVE_OPERATIONS, OwnerRuntimeStore, PermissionRule, ReceiverPolicy,
+from .authority import (NativeSecSHelper, NATIVE_OPERATIONS, VERSION_DETAILS_OPERATION, OwnerRuntimeStore, PermissionRule, ReceiverPolicy,
                         SecSExecutionAuthorityVerifier, VerifierKey, _object, operation_name)
 from .domain import DomainError, digest
 
@@ -144,8 +144,9 @@ class FileReceiverPolicy:
                 _closed(item, (*fields, *extras))
                 if "owner_runtime_store" in item:
                     operation = item["operation"]
+                    activation_bound = type(operation) is str and (operation.endswith(".v2") or operation == VERSION_DETAILS_OPERATION)
                     item = {**item, "owner_runtime_store": OwnerRuntimeStore.parse(
-                        item["owner_runtime_store"], include_activation=type(operation) is str and operation.endswith(".v2"))}
+                        item["owner_runtime_store"], include_activation=activation_bound)}
                 if "procedure_recovery_operation" in item and type(item["procedure_recovery_operation"]) is not str:
                     raise TypeError("Expected an exact original Procedure operation")
                 rules.append(PermissionRule(**item))

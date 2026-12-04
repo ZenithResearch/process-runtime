@@ -1,14 +1,45 @@
-"""Dataset-bound topology/status reads; never return executable literals or values."""
+"""Dataset-bound observations with separate topology and exact-version scopes."""
 from .domain import DomainError, Snapshot
 from .ports import RecordKind as K
 
 
+def _pinned_version(tx, pin):
+    from .application import load
+
+    version_record = load(tx, K.PROCESS_VERSION, pin["process_version"])
+    version = version_record.value.value
+    if version.get("version") != version_record.version:
+        raise DomainError("storage_unavailable", "Published version projection differs from its owner revision")
+    compiled = version["compiled"]
+    if (version["pin"] != pin or Snapshot.of(compiled).digest != pin["compilation_hash"]
+            or compiled["process_id"] != pin["process_id"]):
+        raise DomainError("storage_unavailable", "Published version lost its exact compilation binding")
+    return version
+
+
+def observe_version_details(tx, query, store, now):
+    from process_runtime_client.client import RuntimeClientError
+    from process_runtime_client.version_details_contract import RESULT_SCHEMA, validate_wire
+
+    pin = query["payload"]["pin"]
+    version = _pinned_version(tx, pin)
+    if version["source_draft"].get("process_id") != pin["process_id"]:
+        raise DomainError("storage_unavailable", "Published source draft differs from its pinned process")
+    data = {"store": store, "pin": pin, "observed_at_ms": now, **{
+        key: version[key] for key in ("source_revision", "source_draft", "compiled")
+    }}
+    result = {"schema": RESULT_SCHEMA, "request_id": query["request_id"], "operation": query["operation"], "data": data}
+    try:
+        return validate_wire(result, "result")
+    except RuntimeClientError as exc:
+        raise DomainError("storage_unavailable", "Published executable version exceeds its exact read contract") from exc
+
+
 def observe(tx, query, info, now):
     from .application import load, step_key, expect
-    p=query['payload'];version_record=load(tx,K.PROCESS_VERSION,p['pin']['process_version']);version=version_record.value.value
-    if version.get('version')!=version_record.version:raise DomainError('storage_unavailable','Published version projection differs from its owner revision')
-    if version['pin']!=p['pin'] or Snapshot.of(version['compiled']).digest!=p['pin']['compilation_hash'] or version['compiled']['process_id']!=p['pin']['process_id']:
-        raise DomainError('storage_unavailable','Published version lost its exact compilation binding')
+
+    p = query["payload"]
+    version = _pinned_version(tx, p["pin"])
     data={'store':{k:info[k] for k in ('store_id','dataset_epoch','activation_id')},'observed_at_ms':now,'pin':p['pin']}
     specs={step['step_id']:step for step in version['compiled']['steps']}
     if len(specs)!=len(version['compiled']['steps']):raise DomainError('storage_unavailable','Compiled steps are ambiguous')

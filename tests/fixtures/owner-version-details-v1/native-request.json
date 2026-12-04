@@ -1,0 +1,8 @@
+{
+  "opcode": 151,
+  "native_operation": "runtime.version.details.v1",
+  "phase": "query",
+  "request": "{\"expected_store\":{\"activation_id\":\"10000000-0000-4000-8000-000000000003\",\"dataset_epoch\":\"10000000-0000-4000-8000-000000000002\",\"store_id\":\"10000000-0000-4000-8000-000000000001\"},\"operation\":\"version.details\",\"payload\":{\"pin\":{\"compilation_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"process_id\":\"review\",\"process_version\":\"review-v1\"}},\"request_id\":\"exact-version\",\"schema\":\"owner.runtime-version-details-query.v1\"}",
+  "request_sha256": "fe17d15981f9f069e8ce3fb38cd556b7c32e4ce5e3b7e551dfeec1aafb52094d",
+  "resource": "versions/review-v1/details"
+}

@@ -1,15 +1,27 @@
 """Explicit owner foundation protocols; runtime.v1 remains a closed contract."""
+from process_runtime_client.client import RuntimeClientError
+from process_runtime_client.version_details_contract import QUERY_SCHEMA as VERSION_DETAILS_SCHEMA, validate_wire as validate_details
+
 from .domain import DomainError, Snapshot, digest, identifier, positive
 from .store_identity import uuid_text
 
 STORE_SCHEMA = "owner.store-query.v1"
 COMMAND_SCHEMA = "owner.runtime-command.v1"
 QUERY_SCHEMA = "owner.runtime-query.v1"
-SCHEMAS = (STORE_SCHEMA, COMMAND_SCHEMA, QUERY_SCHEMA)
+SCHEMAS = (STORE_SCHEMA, COMMAND_SCHEMA, QUERY_SCHEMA, VERSION_DETAILS_SCHEMA)
 ERROR_CODES = ("identity_required", "identity_mismatch", "handoff_retired")
 
 
 def validate(value):
+    if type(value) is dict and value.get("schema") == VERSION_DETAILS_SCHEMA:
+        snapshot = Snapshot.of(value)
+        try:
+            if len(snapshot.text.encode()) > 65536:
+                raise ValueError("bounds")
+            validate_details(snapshot.value, "query")
+        except (RuntimeClientError, ValueError) as exc:
+            raise DomainError("malformed_request", "Invalid exact Runtime version-detail request") from exc
+        return snapshot
     try:
         if type(value) is not dict or value.get("schema") not in SCHEMAS:
             raise ValueError("schema")
