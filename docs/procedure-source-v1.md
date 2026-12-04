@@ -12,8 +12,13 @@ changes advance the source revision even when the executable hash is unchanged.
 The profile composes the exact normalized Request schema checked into
 `src/process_runtime/ontology_resources/zenith-v0.1.0/schemas/request.schema.json`.
 Its SHA-256 is `3bd7b3555ccab509353831ee332a085665abf0688ee25af43afc11a7ce879776`.
-The schema, inline projection context and wire schema form the offline
-definition-set pin. Regenerate the client schema using
+The released v1 schema, inline projection context and canonical wire schema
+form the frozen offline definition-set pin
+`f16deac0b0c072e5fea5b2dd1bd3eb85533fcecb261c4371cf2840ac237973e8`.
+The Runtime verifies the exact resource bytes and canonical wire definition
+before building either projection. Historical publication bindings select the
+original profile through their v1 schema even though the binding has no profile
+field. The checked-in wire schema remains byte-identical to the output of
 `python scripts/export_procedure_contract.py`. Procedure validates user-defined
 input and outcome schema syntax and excludes external schema references.
 

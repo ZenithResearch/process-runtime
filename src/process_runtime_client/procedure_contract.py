@@ -8,7 +8,8 @@ from jsonschema import FormatChecker
 from .client import RuntimeClientError, StrictValidator
 
 
-SCHEMA = json.loads(files("process_runtime_client").joinpath("procedure-v1.schema.json").read_text())
+WIRE_SCHEMA_BYTES = files("process_runtime_client").joinpath("procedure-v1.schema.json").read_bytes()
+SCHEMA = json.loads(WIRE_SCHEMA_BYTES)
 
 
 @lru_cache

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from process_runtime import procedure_profile, store_identity
 from process_runtime.application import Runtime
 from process_runtime.compiler import compile_draft
 from process_runtime.domain import DomainError, Snapshot, sha256
@@ -360,3 +361,85 @@ class ProcedureTests(unittest.TestCase):
             self.assertGreaterEqual(target.execute("SELECT COUNT(*) FROM procedure_file").fetchone()[0], 4)
         finally:
             target.close()
+
+
+class ProcedureV1ProfileTests(unittest.TestCase):
+    def test_historical_source_and_publication_keep_their_exact_file_bytes(self):
+        # Capture taken with the original 53743a4 Procedure owner and these inputs.
+        store_id = "10000000-0000-4000-8000-000000000001"
+        metadata = {
+            "schema": store_identity.METADATA_SCHEMA,
+            "service": store_identity.SERVICE,
+            "store_id": store_id,
+            "dataset_epoch": "10000000-0000-4000-8000-000000000002",
+            "activation_id": "10000000-0000-4000-8000-000000000003",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "iri_namespace": f"urn:zenith:runtime-store:{store_id}:",
+        }
+        fixture = ProcedureTests()
+        with patch.object(store_identity, "new_metadata", return_value=metadata):
+            fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        location = {"repository": "urn:test:archived-repository", "revision": "frozen",
+                    "path": "records/original.txt"}
+        imported = fixture.command("procedure.source.import", {
+            **authored(), "originals": [{**upload("archive", SOURCE), "origin": location}],
+            "asserted_original_author": "urn:test:archived-author",
+        })["result"]
+        reconciled = fixture.command("procedure.source.reconcile", {
+            "procedure_id": "review", "source_ref": imported["source_ref"],
+            "coverage": "Exact source and audited rules associated.",
+        })["result"]
+        payload = fixture.prepare_publication(reconciled["source_ref"])
+        published = fixture.command("procedure.publish", payload)["result"]
+
+        fixture.store.close()
+        fixture.reopen()
+        selection = {key: payload[key] for key in ("procedure_id", "source_ref")}
+        source = fixture.read("procedure.source.get", selection)
+        publication = fixture.read("procedure.publication.get", {**selection, "pin": payload["pin"]})
+        self.assertEqual(publication, published)
+        self.assertEqual(source["source"]["definition_set_ref"]["sha256"],
+                         "f16deac0b0c072e5fea5b2dd1bd3eb85533fcecb261c4371cf2840ac237973e8")
+
+        golden = Path(__file__).parent / "fixtures/procedure-v1"
+        directory = Path(f"{fixture.path}.procedure-objects-{fixture.identity['dataset_epoch']}")
+        for name, ref, projection in (
+                ("source", source["source_ref"], source["jsonld"]),
+                ("publication", publication["binding_ref"], publication["jsonld"])):
+            with self.subTest(projection=name):
+                retained = (golden / f"{name}.jsonld").read_bytes()
+                self.assertEqual((directory / f"{ref['sha256']}.blob").read_bytes(), retained)
+                self.assertEqual(json.loads(retained), projection)
+                self.assertEqual(ref["sha256"], sha256(retained))
+                self.assertEqual(ref["byteLength"], len(retained))
+
+    def test_v1_profile_denies_edited_wire_bytes_or_effective_schema(self):
+        for field, replacement in (
+                ("WIRE_SCHEMA_BYTES", procedure_profile.WIRE_SCHEMA_BYTES + b"\n"),
+                ("SCHEMA", {**procedure_profile.SCHEMA, "description": "An unintended change."})):
+            with self.subTest(field=field), patch.object(procedure_profile, field, replacement):
+                with self.assertRaises(DomainError) as rejected:
+                    profile()
+                self.assertEqual(rejected.exception.code, "storage_unavailable")
+
+    def test_v1_profile_denies_edited_normalized_or_projection_files(self):
+        filenames = ("zenith-v0.1.0/schemas/request.schema.json", "procedure-profile-v1.jsonld")
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            for name in filenames:
+                path = directory / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(procedure_profile.RESOURCES.joinpath(*Path(name).parts).read_bytes())
+            with patch.object(procedure_profile, "RESOURCES", directory):
+                self.assertEqual(profile()[1]["sha256"],
+                                 "f16deac0b0c072e5fea5b2dd1bd3eb85533fcecb261c4371cf2840ac237973e8")
+                for name in filenames:
+                    with self.subTest(resource=name):
+                        path = directory / name
+                        exact = path.read_bytes()
+                        path.write_bytes(exact + b"\n")
+                        with self.assertRaises(DomainError) as rejected:
+                            profile()
+                        self.assertEqual(rejected.exception.code, "storage_unavailable")
+                        path.write_bytes(exact)

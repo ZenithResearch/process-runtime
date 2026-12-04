@@ -3,27 +3,42 @@ from importlib.resources import files
 import json
 
 from .domain import DomainError, Snapshot, sha256
-from process_runtime_client.procedure_contract import SCHEMA, validate_wire
+from process_runtime_client.procedure_contract import SCHEMA, WIRE_SCHEMA_BYTES, validate_wire
 
 
 RESOURCES = files("process_runtime").joinpath("ontology_resources")
 PINNED_SOP_SHA256 = "3bd7b3555ccab509353831ee332a085665abf0688ee25af43afc11a7ce879776"
+PINNED_WIRE_FILE_SHA256 = "502dcbd016cce785df3e86cc5e341fd11319d1414ad37c44b0a61abaccc398f9"
+PINNED_WIRE_SCHEMA_SHA256 = "2142771a47571a7268d7ce6592e660cf8f149b506fc288b9beabbaf0b8a8ae25"
+PINNED_PROFILE_SHA256 = "613a4566df52260935845518e26d75d5c711b49b0b4c763c171ffdb56a1df09a"
+PINNED_DEFINITION_SET_SHA256 = "f16deac0b0c072e5fea5b2dd1bd3eb85533fcecb261c4371cf2840ac237973e8"
 JSONLD = "application/ld+json"
 REVIEW = "text/plain"
 MANIFEST = "application/vnd.zenith.frank-execution-manifest+json"
 
 
 def profile():
-    raw = RESOURCES.joinpath("zenith-v0.1.0", "schemas", "request.schema.json").read_bytes()
-    request = json.loads(raw)
-    if sha256(raw) != PINNED_SOP_SHA256 or request["$defs"]["SOPContent"] != SCHEMA["$defs"]["sop"]:
-        raise DomainError("storage_unavailable", "The Procedure SOPContent definition is not the exact pinned closure")
+    """Resolve the released v1 definition set for both historical projections."""
+    request_bytes = RESOURCES.joinpath("zenith-v0.1.0", "schemas", "request.schema.json").read_bytes()
     profile_bytes = RESOURCES.joinpath("procedure-profile-v1.jsonld").read_bytes()
+    if sha256(WIRE_SCHEMA_BYTES) != PINNED_WIRE_FILE_SHA256:
+        raise DomainError("storage_unavailable", "The Procedure v1 wire schema file differs from its release")
+    wire_schema_sha256 = Snapshot.of(SCHEMA).digest
+    if wire_schema_sha256 != PINNED_WIRE_SCHEMA_SHA256 or sha256(profile_bytes) != PINNED_PROFILE_SHA256:
+        raise DomainError("storage_unavailable", "The Procedure v1 wire schema or projection profile differs from its release")
+    if sha256(request_bytes) != PINNED_SOP_SHA256:
+        raise DomainError("storage_unavailable", "The Procedure v1 normalized Request schema differs from its release")
+
+    request = json.loads(request_bytes)
+    if request["$defs"]["SOPContent"] != SCHEMA["$defs"]["sop"]:
+        raise DomainError("storage_unavailable", "The Procedure SOPContent definition is not the exact pinned closure")
     projection = json.loads(profile_bytes)
     schema_ref = {"id": request["$id"] + "#/$defs/SOPContent", "sha256": PINNED_SOP_SHA256}
-    definition_set = Snapshot.of({"profile_sha256": sha256(profile_bytes), "wire_schema_sha256": Snapshot.of(SCHEMA).digest,
-                                  "schema": schema_ref})
-    return schema_ref, {"id": projection["@id"], "sha256": definition_set.digest}, projection["@context"]
+    definition_set = Snapshot.of({"profile_sha256": PINNED_PROFILE_SHA256, "wire_schema_sha256": wire_schema_sha256,
+                                  "schema": schema_ref}).digest
+    if definition_set != PINNED_DEFINITION_SET_SHA256:
+        raise DomainError("storage_unavailable", "The Procedure v1 definition set differs from its release")
+    return schema_ref, {"id": projection["@id"], "sha256": definition_set}, projection["@context"]
 
 
 def stable_iri(store, namespace, procedure_id):
@@ -44,8 +59,8 @@ def artifact(value, *, identity, revision, media_type):
 
 
 def source_projection(store, source):
-    validate_wire(source, "source")
     schema_ref, definitions, context = profile()
+    validate_wire(source, "source")
     if source["content_schema_ref"] != schema_ref or source["definition_set_ref"] != definitions:
         raise DomainError("storage_unavailable", "Procedure schema and definition pins differ")
     stable = stable_iri(store, source["namespace"], source["procedure_id"])
@@ -97,8 +112,9 @@ def render_source(content):
 
 
 def publication_projection(store, binding):
-    validate_wire(binding, "publication")
+    # The v1 binding has no profile field. Its schema fixes the release context.
     _, _, context = profile()
+    validate_wire(binding, "publication")
     source_ref, pin = binding["source_ref"], binding["pin"]
     version = f"urn:zenith:runtime:version:{store['store_id']}:{pin['process_version']}"
     manifest = binding["manifest"]
